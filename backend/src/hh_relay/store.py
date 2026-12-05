@@ -190,23 +190,23 @@ class Store:
             answered_question_id: str | None = None
 
             if input.type == "reply":
-                ref = self.db.execute(
-                    "SELECT * FROM messages WHERE msg_id = ?", (input.in_reply_to,)
+                qrow = self.db.execute(
+                    "SELECT * FROM questions WHERE pairing_id = ? AND question_id = ? AND asked_by = ?",
+                    (pairing_id, input.in_reply_to, to_peer),
                 ).fetchone()
-                if ref is not None:
-                    if ref["type"] == "done":
-                        raise StoreError("reply_to_done")
-                    # Generic reply to a non-question message: no further bookkeeping.
-                else:
-                    qrow = self.db.execute(
-                        "SELECT * FROM questions WHERE pairing_id = ? AND question_id = ?",
-                        (pairing_id, input.in_reply_to),
-                    ).fetchone()
-                    if qrow is None or qrow["asked_by"] != to_peer:
-                        raise StoreError("unknown_question")
+                if qrow is not None:
                     if qrow["status"] == "answered" and input.supersedes is None:
                         raise StoreError("already_answered")
                     answered_question_id = qrow["question_id"]
+                else:
+                    ref = self.db.execute(
+                        "SELECT * FROM messages WHERE msg_id = ?", (input.in_reply_to,)
+                    ).fetchone()
+                    if ref is not None:
+                        if ref["type"] == "done":
+                            raise StoreError("reply_to_done")
+                        raise StoreError("unknown_question")
+                    raise StoreError("unknown_question")
 
             if input.type == "question":
                 count_row = self.db.execute(

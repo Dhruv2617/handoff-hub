@@ -72,6 +72,13 @@ def test_second_reply_needs_supersedes(paired, pairing_id, store, ask, reply):
     assert row["answer_msg_id"] == second.msg_id
 
 
+def test_reply_to_msg_id_of_non_done_message_is_unknown_question(paired, reply, update):
+    d, m = paired
+    u = update(d, "some update")
+    with pytest.raises(StoreError, match="unknown_question"):
+        reply(m, u.msg_id, "x")
+
+
 def test_retry_with_same_client_msg_id_is_idempotent(paired, store):
     d, _ = paired
     inp = SendInput(type="update", feature_id="f", text="x", client_msg_id=new_ulid())
