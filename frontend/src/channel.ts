@@ -29,8 +29,21 @@ export function startChannel(deps: ChannelDeps): { stop(): void } {
   // progress on a multi-id wait, which only means it waits for all ids again.
   const answeredQuestionIds = new Set<string>();
 
+  // relay-client.ts's stream() reader loop can call onMessage several times
+  // synchronously in the same tick (one chunk holding multiple SSE events),
+  // with no await between calls. Chaining each call onto the previous one's
+  // completion ensures call N+1 never reads state until call N has finished
+  // mutating it (including its deps.save), so concurrent invocations never
+  // race on a stale `state` snapshot.
+  let queue: Promise<void> = Promise.resolve();
+
   const onMessage = (msg: Message): void => {
-    void handleMessage(msg);
+    queue = queue.then(() => handleMessage(msg)).catch((err) => {
+      // A failure here (most likely deps.push rejecting) must not become an
+      // unhandled rejection, and must not be silently swallowed: the
+      // message in question may not have been delivered.
+      console.error('[channel] failed to handle incoming message', err);
+    });
   };
 
   const handleMessage = async (msg: Message): Promise<void> => {
@@ -69,14 +82,17 @@ export function startChannel(deps: ChannelDeps): { stop(): void } {
     const partnerName = state.partner?.name ?? 'your partner';
     const formatted = formatPush(msg, { mode: state.mode, partnerName, resumeIds });
 
+    // Push before persisting lastSeenSeq/pending/waits: if push throws, the
+    // message must not be marked as seen/delivered, so a retry/redelivery
+    // path can still pick it up later.
+    await deps.push(formatted);
+
     deps.save({
       ...state,
       pending,
       waits,
       lastSeenSeq: msg.seq,
     });
-
-    await deps.push(formatted);
   };
 
   const onUnpaired = (): void => {

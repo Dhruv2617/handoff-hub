@@ -159,6 +159,65 @@ describe('startChannel', () => {
     await tick();
     expect(pushed.at(-1)!.content).toBe('Your partner disconnected (unpaired).');
   });
+
+  test('a burst of synchronous onMessage calls (single chunk, no inter-message await) is fully serialized', async () => {
+    st.waits = [{ ids: ['D-Q1'], mode: 'any' }];
+
+    // Simulate relay-client.ts dispatching several SSE events found in one
+    // network read: all three onMessage calls fire back-to-back in the same
+    // tick, with no await between them (unlike feed(), which awaits a tick
+    // after each message and so never exercises the race).
+    const msgs = [reply('D-Q1'), m(), m()];
+    onMessageCb(msgs[0]!);
+    onMessageCb(msgs[1]!);
+    onMessageCb(msgs[2]!);
+
+    // Drain microtasks/macrotasks until all three handleMessage calls
+    // (including their internal awaits) have fully settled.
+    await tick();
+    await tick();
+    await tick();
+    await tick();
+
+    expect(pushed.length).toBe(3);
+    const ids = pushed.map((p) => p.meta.msg_id);
+    expect(new Set(ids).size).toBe(3); // no duplicates
+    expect(st.lastSeenSeq).toBe(msgs[2]!.seq); // highest seq wins
+    // The wait resolved by the first message in the burst must survive the
+    // later messages' saves, not be clobbered by a stale `state` capture.
+    expect(st.waits).toEqual([]);
+    expect(pushed[0]!.meta.resume).toBe('true');
+  });
+
+  test('a push failure does not mark the message as seen/persisted', async () => {
+    const failingPush = vi.fn().mockRejectedValue(new Error('push failed'));
+    const localPushed: FormattedPush[] = [];
+    let localState = baseState();
+    startChannel({
+      client: fakeClient as any,
+      getState: () => localState,
+      save: (s) => {
+        localState = s;
+      },
+      push: failingPush,
+    });
+    // startChannel re-registers stream(), overwriting onMessageCb/onUnpairedCb
+    // with the handlers for this second channel instance.
+    const localOnMessage = onMessageCb;
+
+    const before = { ...localState };
+    localOnMessage(m());
+    await tick();
+    await tick();
+    await tick();
+
+    expect(failingPush).toHaveBeenCalled();
+    // lastSeenSeq/pending/waits must be unchanged: the message was never
+    // actually delivered, so it must not be falsely marked as seen.
+    expect(localState.lastSeenSeq).toBe(before.lastSeenSeq);
+    expect(localState.pending).toEqual(before.pending);
+    expect(localState.waits).toEqual(before.waits);
+  });
 });
 
 describe('server capabilities', () => {
