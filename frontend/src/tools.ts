@@ -98,7 +98,7 @@ export function buildTools(deps: ToolDeps): Tool[] {
           pairingId: res.pairing_id,
           prefix: res.prefix,
           partner: null,
-          mode: 'auto',
+          mode: 'manual',
           featureId: 'default',
           lastSeenSeq: 0,
           pending: {},
@@ -122,7 +122,7 @@ export function buildTools(deps: ToolDeps): Tool[] {
           pairingId: res.pairing_id,
           prefix: res.prefix,
           partner: { id: res.partner.id, name: res.partner.name, role: res.partner.role },
-          mode: 'auto',
+          mode: 'manual',
           featureId: 'default',
           lastSeenSeq: 0,
           pending: {},
@@ -291,10 +291,19 @@ export function buildTools(deps: ToolDeps): Tool[] {
       handler: guard(true, async (s) => {
         const state = s as SessionState;
         const qs = await deps.client().questions(state.featureId);
-        if (qs.length === 0) {
+        // The relay's GET /v1/questions returns every question for the
+        // feature regardless of status (backend/src/hh_relay/store.py's
+        // Store.questions does no status filtering), so this tool -- unlike
+        // the relay route -- must filter to 'open' itself; otherwise it
+        // never reports "No open questions." once anything has ever been
+        // asked and answered.
+        const open = qs.filter(
+          (q): q is { status: string } => typeof q === 'object' && q !== null && (q as { status: unknown }).status === 'open'
+        );
+        if (open.length === 0) {
           return 'No open questions.';
         }
-        return qs.map((q) => JSON.stringify(q)).join('\n');
+        return open.map((q) => JSON.stringify(q)).join('\n');
       }),
     },
     {
