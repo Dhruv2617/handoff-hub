@@ -254,9 +254,30 @@ export function buildTools(deps: ToolDeps): Tool[] {
         }
 
         const now = Date.now();
-        for (const q of openQuestions.values()) {
-          if (now - q.askedAt > OVERDUE_MS) {
-            lines.push(`${q.question_id} overdue`);
+        if (openQuestions.size > 0) {
+          const qs = await deps.client().questions(state.featureId);
+          const stillOpen = new Set(
+            qs
+              .filter(
+                (q): q is { question_id: string; status: string } =>
+                  typeof q === 'object' &&
+                  q !== null &&
+                  'question_id' in q &&
+                  'status' in q &&
+                  (q as { status: unknown }).status === 'open'
+              )
+              .map((q) => q.question_id)
+          );
+          for (const [qid, q] of openQuestions) {
+            if (!stillOpen.has(qid)) {
+              // No longer open (answered/rejected): stop tracking it so the
+              // map doesn't grow unbounded and it can't be flagged overdue.
+              openQuestions.delete(qid);
+              continue;
+            }
+            if (now - q.askedAt > OVERDUE_MS) {
+              lines.push(`${q.question_id} overdue`);
+            }
           }
         }
 

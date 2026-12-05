@@ -161,7 +161,17 @@ describe('buildTools', () => {
   test('inbox marks question overdue after 30 min', async () => {
     await call('ask', { question: 'q', wait: false });
     clock.advance(1801);
+    fakeClient.questions.mockResolvedValue([{ question_id: 'D-Q1', status: 'open' }]);
     expect(await call('inbox', {})).toContain('D-Q1 overdue');
+  });
+
+  test('inbox does not flag an overdue question once it has been answered', async () => {
+    await call('ask', { question: 'q', wait: false });
+    clock.advance(1801);
+    // Partner replied: the relay now reports this question as answered, not open.
+    fakeClient.questions.mockResolvedValue([{ question_id: 'D-Q1', status: 'answered' }]);
+    const result = await call('inbox', {});
+    expect(result).not.toContain('overdue');
   });
 
   test('not owned -> passive message', async () => {
