@@ -1,5 +1,9 @@
+import random
+
 import pytest
 
+from hh_relay.ids import new_ulid
+from hh_relay.schema import SendInput
 from hh_relay.store import StoreError
 
 
@@ -30,3 +34,62 @@ def test_unpair_closes_pairing(store):
     a = store.create_pairing("Dhruv", "backend")
     store.unpair(a["peer_id"])
     assert store.authenticate(a["peer_token"]) is None
+
+
+def test_questions_numbered_per_asker(paired, ask):
+    d, m = paired
+    assert ask(d, "a").question_id == "D-Q1"
+    assert ask(m, "b").question_id == "M-Q1"
+    assert ask(d, "c").question_id == "D-Q2"
+
+
+def test_four_and_four_shuffled_replies_all_match(paired, pairing_id, store, ask, reply):
+    d, m = paired
+    d_qs = [ask(d, f"dq{i}") for i in range(4)]
+    m_qs = [ask(m, f"mq{i}") for i in range(4)]
+    pairs = [(m, q) for q in d_qs] + [(d, q) for q in m_qs]
+    random.shuffle(pairs)
+    for replier, q in pairs:
+        reply(replier, q.question_id, f"answer to {q.question_id}")
+    assert all(r["status"] == "answered" for r in store.questions(pairing_id))
+
+
+def test_reply_to_own_question_rejected(paired, ask, reply):
+    d, _ = paired
+    q = ask(d, "a")
+    with pytest.raises(StoreError, match="unknown_question"):
+        reply(d, q.question_id, "x")
+
+
+def test_second_reply_needs_supersedes(paired, pairing_id, store, ask, reply):
+    d, m = paired
+    q = ask(m, "a")
+    first = reply(d, q.question_id, "first")
+    with pytest.raises(StoreError, match="already_answered"):
+        reply(d, q.question_id, "second")
+    second = reply(d, q.question_id, "second", supersedes=first.msg_id)
+    row = next(r for r in store.questions(pairing_id) if r["question_id"] == q.question_id)
+    assert row["answer_msg_id"] == second.msg_id
+
+
+def test_retry_with_same_client_msg_id_is_idempotent(paired, store):
+    d, _ = paired
+    inp = SendInput(type="update", feature_id="f", text="x", client_msg_id=new_ulid())
+    a = store.send(d, inp)
+    b = store.send(d, inp)
+    assert b.msg_id == a.msg_id and b.seq == a.seq
+
+
+def test_feature_closes_after_both_done(paired, mark_done, update):
+    d, m = paired
+    mark_done(d); update(m, "almost"); mark_done(m)
+    with pytest.raises(StoreError, match="feature_closed"):
+        update(d, "too late")
+
+
+def test_reject_one_of_several_pending(paired, store, handoff, update, status_of):
+    d, m = paired
+    a, b, c = handoff(d), update(d), update(d)
+    r = store.set_status(m, b.msg_id, "rejected", "busy")
+    assert r.type == "rejected" and r.ref_msg_id == b.msg_id
+    assert status_of(a) == "delivered" and status_of(c) == "delivered"

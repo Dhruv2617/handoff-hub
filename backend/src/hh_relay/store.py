@@ -1,11 +1,14 @@
 import hashlib
+import json
 import secrets
 import sqlite3
 import time
 from collections.abc import Callable
+from datetime import datetime, timezone
+from typing import Literal
 
-from hh_relay.ids import new_pair_code, new_ulid, prefix_for
-from hh_relay.schema import Role
+from hh_relay.ids import new_pair_code, new_ulid, prefix_for, question_id as make_question_id
+from hh_relay.schema import Message, Role, SendInput
 
 PAIR_CODE_TTL_SECONDS = 600
 
@@ -18,6 +21,26 @@ class StoreError(Exception):
 
 def _hash_token(token: str) -> str:
     return hashlib.sha256(token.encode()).hexdigest()
+
+
+def _row_to_message(row: sqlite3.Row) -> Message:
+    return Message(
+        msg_id=row["msg_id"],
+        pairing_id=row["pairing_id"],
+        from_peer=row["from_peer"],
+        to_peer=row["to_peer"],
+        feature_id=row["feature_id"],
+        type=row["type"],
+        text=row["text"],
+        seq=row["seq"],
+        question_id=row["question_id"],
+        in_reply_to=row["in_reply_to"],
+        ref_msg_id=row["ref_msg_id"],
+        wait=bool(row["wait"]) if row["wait"] is not None else None,
+        supersedes=row["supersedes"],
+        status=row["status"],
+        created_at=row["created_at"],
+    )
 
 
 class Store:
@@ -117,3 +140,206 @@ class Store:
                 " WHERE id = (SELECT pairing_id FROM peers WHERE id = ?)",
                 (peer_id,),
             )
+
+    def _now_iso(self) -> str:
+        return datetime.fromtimestamp(self.now(), tz=timezone.utc).isoformat()
+
+    def _next_seq(self, pairing_id: str, from_peer: str) -> int:
+        row = self.db.execute(
+            "SELECT COALESCE(MAX(seq), 0) AS m FROM messages WHERE pairing_id = ? AND from_peer = ?",
+            (pairing_id, from_peer),
+        ).fetchone()
+        return row["m"] + 1
+
+    def send(self, from_peer: str, input: SendInput) -> Message:
+        with self.db:
+            me = self.db.execute(
+                "SELECT me.*, pa.status AS pairing_status FROM peers me"
+                " JOIN pairings pa ON pa.id = me.pairing_id"
+                " WHERE me.id = ?",
+                (from_peer,),
+            ).fetchone()
+            if me is None or me["pairing_status"] != "active":
+                raise StoreError("not_paired")
+            pairing_id = me["pairing_id"]
+            partner = self.db.execute(
+                "SELECT * FROM peers WHERE pairing_id = ? AND id != ?",
+                (pairing_id, from_peer),
+            ).fetchone()
+            if partner is None:
+                raise StoreError("not_paired")
+            to_peer = partner["id"]
+
+            existing = self.db.execute(
+                "SELECT * FROM messages WHERE from_peer = ? AND client_msg_id = ?",
+                (from_peer, input.client_msg_id),
+            ).fetchone()
+            if existing is not None:
+                return _row_to_message(existing)
+
+            feat_row = self.db.execute(
+                "SELECT done_by FROM features WHERE pairing_id = ? AND feature_id = ?",
+                (pairing_id, input.feature_id),
+            ).fetchone()
+            done_by: list[str] = json.loads(feat_row["done_by"]) if feat_row is not None else []
+            if len(done_by) >= 2:
+                raise StoreError("feature_closed")
+
+            msg_id = new_ulid()
+            question_id_value: str | None = None
+            answered_question_id: str | None = None
+
+            if input.type == "reply":
+                ref = self.db.execute(
+                    "SELECT * FROM messages WHERE msg_id = ?", (input.in_reply_to,)
+                ).fetchone()
+                if ref is not None:
+                    if ref["type"] == "done":
+                        raise StoreError("reply_to_done")
+                    # Generic reply to a non-question message: no further bookkeeping.
+                else:
+                    qrow = self.db.execute(
+                        "SELECT * FROM questions WHERE pairing_id = ? AND question_id = ?",
+                        (pairing_id, input.in_reply_to),
+                    ).fetchone()
+                    if qrow is None or qrow["asked_by"] != to_peer:
+                        raise StoreError("unknown_question")
+                    if qrow["status"] == "answered" and input.supersedes is None:
+                        raise StoreError("already_answered")
+                    answered_question_id = qrow["question_id"]
+
+            if input.type == "question":
+                count_row = self.db.execute(
+                    "SELECT COUNT(*) AS n FROM questions WHERE pairing_id = ? AND asked_by = ?",
+                    (pairing_id, from_peer),
+                ).fetchone()
+                question_id_value = make_question_id(me["prefix"], count_row["n"] + 1)
+
+            seq = self._next_seq(pairing_id, from_peer)
+            now_iso = self._now_iso()
+
+            self.db.execute(
+                "INSERT INTO messages (msg_id, pairing_id, feature_id, from_peer, to_peer, seq, type, text,"
+                " question_id, in_reply_to, ref_msg_id, wait, supersedes, client_msg_id, status, reason, created_at)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, 'delivered', NULL, ?)",
+                (
+                    msg_id,
+                    pairing_id,
+                    input.feature_id,
+                    from_peer,
+                    to_peer,
+                    seq,
+                    input.type,
+                    input.text,
+                    question_id_value,
+                    input.in_reply_to,
+                    1 if input.wait else (0 if input.wait is False else None),
+                    input.supersedes,
+                    input.client_msg_id,
+                    now_iso,
+                ),
+            )
+
+            if input.type == "question":
+                self.db.execute(
+                    "INSERT INTO questions (pairing_id, question_id, feature_id, asked_by, msg_id, status, answer_msg_id)"
+                    " VALUES (?, ?, ?, ?, ?, 'open', NULL)",
+                    (pairing_id, question_id_value, input.feature_id, from_peer, msg_id),
+                )
+
+            if answered_question_id is not None:
+                self.db.execute(
+                    "UPDATE questions SET status = 'answered', answer_msg_id = ?"
+                    " WHERE pairing_id = ? AND question_id = ?",
+                    (msg_id, pairing_id, answered_question_id),
+                )
+
+            if input.type == "done":
+                if from_peer not in done_by:
+                    done_by = [*done_by, from_peer]
+                if feat_row is None:
+                    self.db.execute(
+                        "INSERT INTO features (pairing_id, feature_id, done_by) VALUES (?, ?, ?)",
+                        (pairing_id, input.feature_id, json.dumps(done_by)),
+                    )
+                else:
+                    self.db.execute(
+                        "UPDATE features SET done_by = ? WHERE pairing_id = ? AND feature_id = ?",
+                        (json.dumps(done_by), pairing_id, input.feature_id),
+                    )
+
+            row = self.db.execute("SELECT * FROM messages WHERE msg_id = ?", (msg_id,)).fetchone()
+            return _row_to_message(row)
+
+    def list_for(self, peer_id: str, after_seq: int, limit: int = 100) -> list[Message]:
+        rows = self.db.execute(
+            "SELECT * FROM messages WHERE to_peer = ? AND seq > ? ORDER BY seq ASC LIMIT ?",
+            (peer_id, after_seq, limit),
+        ).fetchall()
+        return [_row_to_message(r) for r in rows]
+
+    def set_status(
+        self,
+        peer_id: str,
+        msg_id: str,
+        status: Literal["accepted", "rejected"],
+        reason: str | None = None,
+    ) -> Message | None:
+        with self.db:
+            row = self.db.execute(
+                "SELECT * FROM messages WHERE msg_id = ? AND to_peer = ?", (msg_id, peer_id)
+            ).fetchone()
+            if row is None:
+                return None
+            self.db.execute(
+                "UPDATE messages SET status = ?, reason = ? WHERE msg_id = ?",
+                (status, reason, msg_id),
+            )
+            if status != "rejected":
+                updated = self.db.execute(
+                    "SELECT * FROM messages WHERE msg_id = ?", (msg_id,)
+                ).fetchone()
+                return _row_to_message(updated)
+
+            pairing_id = row["pairing_id"]
+            from_peer = peer_id
+            to_peer = row["from_peer"]
+            text = reason or "rejected"
+            seq = self._next_seq(pairing_id, from_peer)
+            new_id = new_ulid()
+            now_iso = self._now_iso()
+            self.db.execute(
+                "INSERT INTO messages (msg_id, pairing_id, feature_id, from_peer, to_peer, seq, type, text,"
+                " question_id, in_reply_to, ref_msg_id, wait, supersedes, client_msg_id, status, reason, created_at)"
+                " VALUES (?, ?, ?, ?, ?, ?, 'rejected', ?, NULL, NULL, ?, NULL, NULL, ?, 'delivered', NULL, ?)",
+                (
+                    new_id,
+                    pairing_id,
+                    row["feature_id"],
+                    from_peer,
+                    to_peer,
+                    seq,
+                    text,
+                    msg_id,
+                    new_ulid(),
+                    now_iso,
+                ),
+            )
+            self.db.execute(
+                "UPDATE questions SET status = 'rejected' WHERE pairing_id = ? AND msg_id = ?",
+                (pairing_id, msg_id),
+            )
+            new_row = self.db.execute("SELECT * FROM messages WHERE msg_id = ?", (new_id,)).fetchone()
+            return _row_to_message(new_row)
+
+    def questions(self, pairing_id: str, feature_id: str | None = None) -> list[dict]:
+        if feature_id is not None:
+            rows = self.db.execute(
+                "SELECT * FROM questions WHERE pairing_id = ? AND feature_id = ?",
+                (pairing_id, feature_id),
+            ).fetchall()
+        else:
+            rows = self.db.execute(
+                "SELECT * FROM questions WHERE pairing_id = ?", (pairing_id,)
+            ).fetchall()
+        return [dict(r) for r in rows]
