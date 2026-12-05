@@ -1,0 +1,91 @@
+import { afterEach, beforeEach, describe, expect, test } from 'vitest';
+import { mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { loadState, saveState, stateFile, acquireLock, homeDir, SessionState } from '../src/state.js';
+import { RelayClient } from '../src/relay-client.js';
+
+let hhHome: string;
+let cwd: string;
+
+beforeEach(() => {
+  hhHome = mkdtempSync(path.join(tmpdir(), 'hh-home-'));
+  process.env.HANDOFF_HUB_HOME = hhHome;
+  cwd = mkdtempSync(path.join(tmpdir(), 'hh-cwd-'));
+});
+
+afterEach(() => {
+  delete process.env.HANDOFF_HUB_HOME;
+  rmSync(hhHome, { recursive: true, force: true });
+  rmSync(cwd, { recursive: true, force: true });
+});
+
+function sampleState(): SessionState {
+  return {
+    relayUrl: 'https://relay.example.com',
+    peerId: 'peer-1',
+    peerToken: 'tok-1',
+    pairingId: 'pairing-1',
+    prefix: 'D',
+    partner: { id: 'peer-2', name: 'Manish', role: 'frontend' },
+    mode: 'manual',
+    featureId: 'FEAT-recs',
+    lastSeenSeq: 0,
+    pending: {},
+    waits: [],
+  };
+}
+
+describe('homeDir', () => {
+  test('respects HANDOFF_HUB_HOME env var', () => {
+    expect(homeDir()).toBe(hhHome);
+  });
+});
+
+describe('state file round trip', () => {
+  test('state file is 0600 and round-trips', () => {
+    const st = sampleState();
+    saveState(cwd, st);
+    expect(statSync(stateFile(cwd)).mode & 0o777).toBe(0o600);
+    expect(loadState(cwd)).toEqual(st);
+  });
+
+  test('loadState returns null when no state exists', () => {
+    expect(loadState(cwd)).toBeNull();
+  });
+});
+
+describe('acquireLock', () => {
+  test('second session in same repo does not own', () => {
+    const a = acquireLock(cwd);
+    const b = acquireLock(cwd);
+    expect(a.owned).toBe(true);
+    expect(b.owned).toBe(false);
+    a.release();
+    expect(acquireLock(cwd).owned).toBe(true);
+  });
+
+  test('stale lock is taken over', () => {
+    acquireLock(cwd); // creates sessions dir via stateFile path
+    writeFileSync(stateFile(cwd) + '.lock', '999999');
+    expect(acquireLock(cwd).owned).toBe(true);
+  });
+});
+
+describe('RelayClient', () => {
+  test('http to remote host refused', () => {
+    expect(() => new RelayClient('http://relay.example.com')).toThrow('insecure_url');
+  });
+
+  test('http to localhost is allowed', () => {
+    expect(() => new RelayClient('http://localhost:8000')).not.toThrow();
+  });
+
+  test('http to 127.0.0.1 is allowed', () => {
+    expect(() => new RelayClient('http://127.0.0.1:8000')).not.toThrow();
+  });
+
+  test('https to remote host is allowed', () => {
+    expect(() => new RelayClient('https://relay.example.com')).not.toThrow();
+  });
+});
