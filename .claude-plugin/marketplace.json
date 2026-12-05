@@ -1,0 +1,16 @@
+{
+  "$schema": "https://anthropic.com/claude-code/marketplace.schema.json",
+  "name": "handoff-hub",
+  "description": "Exchange handoffs, questions, and status updates between two Claude Code sessions in different repos or accounts, through a relay.",
+  "owner": {
+    "name": "Aman"
+  },
+  "plugins": [
+    {
+      "name": "handoff-hub",
+      "source": "./frontend/plugin",
+      "description": "Pair with a partner's Claude Code session and send handoffs, questions, updates, and done notices through a relay.",
+      "category": "productivity"
+    }
+  ]
+}

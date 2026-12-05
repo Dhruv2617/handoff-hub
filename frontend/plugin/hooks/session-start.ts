@@ -1,0 +1,54 @@
+#!/usr/bin/env node
+// SessionStart hook: reads hook JSON on stdin, prints an inbox summary to
+// stdout when the current repo (cwd) is paired, prints nothing otherwise.
+// Any error must exit 0 with no output -- never crash or exit nonzero.
+import { loadState } from '../../src/state.js';
+import type { Message } from '../../src/schema.js';
+
+function readStdin(): Promise<string> {
+  return new Promise((resolve) => {
+    let data = '';
+    process.stdin.setEncoding('utf8');
+    process.stdin.on('data', (chunk) => {
+      data += chunk;
+    });
+    process.stdin.on('end', () => resolve(data));
+    process.stdin.on('error', () => resolve(data));
+  });
+}
+
+function describeMessage(m: Message): string {
+  const id = m.question_id ?? m.msg_id;
+  return `${m.type} ${id}`;
+}
+
+async function main(): Promise<void> {
+  const raw = await readStdin();
+  const input = JSON.parse(raw) as { cwd?: string };
+  const cwd = input.cwd;
+  if (!cwd) {
+    return;
+  }
+
+  const state = loadState(cwd);
+  if (!state || !state.partner) {
+    return;
+  }
+
+  const unread = Object.values(state.pending);
+  const unreadDesc = unread.map(describeMessage).join(', ');
+  const openQuestionIds = state.waits.flatMap((w) => w.ids);
+
+  const lines = [
+    `Handoff Hub: paired with ${state.partner.name} (${state.partner.role}), mode ${state.mode}.`,
+    `${unread.length} unread${unread.length > 0 ? `: ${unreadDesc}` : ''}.`,
+    `Open questions you asked: ${openQuestionIds.length > 0 ? openQuestionIds.join(', ') : 'none'}.`,
+    'Call inbox() to read.',
+  ];
+
+  process.stdout.write(lines.join(' '));
+}
+
+main()
+  .then(() => process.exit(0))
+  .catch(() => process.exit(0));

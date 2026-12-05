@@ -165,3 +165,25 @@ export function createServer(opts: { cwd?: string } = {}): HandoffHubServer {
     },
   };
 }
+
+// Entry point: runs the server over stdio when this file is executed
+// directly (e.g. `npx tsx server.ts`, as the plugin's `.mcp.json` does), but
+// not when imported for its exports (tests, other modules).
+const isMain = (() => {
+  const entry = process.argv[1];
+  if (!entry) return false;
+  try {
+    return import.meta.url === new URL(`file://${entry}`).href;
+  } catch {
+    return false;
+  }
+})();
+
+if (isMain) {
+  createServer()
+    .connect()
+    .catch((err) => {
+      console.error(err);
+      process.exit(1);
+    });
+}
