@@ -3,6 +3,7 @@ from contextlib import asynccontextmanager
 from typing import Literal
 
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ValidationError
 from sse_starlette.event import ServerSentEvent
@@ -86,6 +87,17 @@ def create_app(store: Store, rate_per_hour: int) -> FastAPI:
         if isinstance(exc.detail, dict):
             return JSONResponse(status_code=exc.status_code, content=exc.detail)
         return JSONResponse(status_code=exc.status_code, content={"error": str(exc.detail)})
+
+    @app.exception_handler(RequestValidationError)
+    async def _validation_exception_handler(
+        _request: Request, _exc: RequestValidationError
+    ) -> JSONResponse:
+        # FastAPI raises this itself (before our route ever runs) for a
+        # malformed body/query/path -- e.g. a pydantic model param with a
+        # missing field or bad enum value. Map it to the same {"error":
+        # "schema_invalid"} 400 shape POST /v1/messages already uses for its
+        # own manual validation, per the plan's Global Constraints.
+        return JSONResponse(status_code=400, content={"error": "schema_invalid"})
 
     async def auth(request: Request):
         """Bearer-token auth dependency. async def so it runs on the event loop

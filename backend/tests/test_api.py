@@ -78,6 +78,37 @@ def test_schema_invalid_refused(client, d_token):
     assert r.status_code == 400
 
 
+def test_pairing_create_missing_role_is_schema_invalid(client):
+    r = client.post("/v1/pairings", json={"name": "X"})
+    assert r.status_code == 400
+    assert r.json() == {"error": "schema_invalid"}
+
+
+def test_pairing_join_bad_code_type_is_schema_invalid(client):
+    r = client.post(
+        "/v1/pairings/join", json={"code": 123, "name": "X", "role": "other"}
+    )
+    assert r.status_code == 400
+    assert r.json() == {"error": "schema_invalid"}
+
+
+def test_mode_bad_enum_is_schema_invalid(client, d_token):
+    r = client.put("/v1/me/mode", headers=auth(d_token), json={"mode": "bogus"})
+    assert r.status_code == 400
+    assert r.json() == {"error": "schema_invalid"}
+
+
+def test_status_malformed_body_is_schema_invalid(client, d_token, m_token):
+    sent = client.post("/v1/messages", headers=auth(d_token), json=handoff_body).json()
+    r = client.post(
+        f"/v1/messages/{sent['msg_id']}/status",
+        headers=auth(m_token),
+        json={"status": "not-a-real-status"},
+    )
+    assert r.status_code == 400
+    assert r.json() == {"error": "schema_invalid"}
+
+
 def test_send_and_list(client, d_token, m_token):
     sent = client.post("/v1/messages", headers=auth(d_token), json=handoff_body)
     assert sent.status_code == 201
