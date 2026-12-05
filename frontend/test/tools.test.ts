@@ -1,0 +1,242 @@
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
+import { buildTools } from '../src/tools.js';
+import { RelayError } from '../src/relay-client.js';
+import type { Message } from '../src/schema.js';
+import type { SessionState } from '../src/state.js';
+
+function baseMessage(overrides: Partial<Message> = {}): Message {
+  return {
+    msg_id: 'm-default',
+    pairing_id: 'p1',
+    from_peer: 'peerA',
+    to_peer: 'peerB',
+    feature_id: 'f1',
+    type: 'update',
+    text: 'text',
+    seq: 1,
+    question_id: null,
+    in_reply_to: null,
+    ref_msg_id: null,
+    wait: null,
+    supersedes: null,
+    status: 'delivered',
+    created_at: new Date().toISOString(),
+    ...overrides,
+  };
+}
+
+function baseState(overrides: Partial<SessionState> = {}): SessionState {
+  return {
+    relayUrl: 'http://localhost:8787',
+    peerId: 'peerA',
+    peerToken: 'tok',
+    pairingId: 'p1',
+    prefix: 'D',
+    partner: { id: 'peerB', name: 'Manish', role: 'backend' },
+    mode: 'auto',
+    featureId: 'f1',
+    lastSeenSeq: 0,
+    pending: {},
+    waits: [],
+    ...overrides,
+  };
+}
+
+describe('buildTools', () => {
+  let currentState: SessionState | null;
+  let ownedFlag: boolean;
+  let questionCounter: number;
+  const ids = ['pm1', 'pm2', 'pm3'];
+
+  const fakeClient = {
+    createPairing: vi.fn(),
+    joinPairing: vi.fn(),
+    setToken: vi.fn(),
+    me: vi.fn(),
+    setMode: vi.fn(),
+    send: vi.fn(),
+    list: vi.fn(),
+    wait: vi.fn(),
+    setStatus: vi.fn(),
+    questions: vi.fn(),
+    unpair: vi.fn(),
+  };
+
+  const deps = {
+    client: () => fakeClient as unknown as import('../src/relay-client.js').RelayClient,
+    state: () => currentState,
+    save: (s: SessionState) => {
+      currentState = s;
+    },
+    cwd: '/fake/cwd/for/tools-test',
+    owned: () => ownedFlag,
+  };
+
+  let tools: ReturnType<typeof buildTools>;
+
+  function toolByName(name: string) {
+    const t = tools.find((t) => t.name === name);
+    if (!t) throw new Error(`no such tool: ${name}`);
+    return t;
+  }
+
+  async function call(name: string, args: unknown): Promise<string> {
+    return toolByName(name).handler(args);
+  }
+
+  async function callAs(opts: { owned?: boolean }, name: string, args: unknown): Promise<string> {
+    const prevOwned = ownedFlag;
+    if (opts.owned !== undefined) ownedFlag = opts.owned;
+    try {
+      return await call(name, args);
+    } finally {
+      ownedFlag = prevOwned;
+    }
+  }
+
+  function state(): SessionState {
+    if (!currentState) throw new Error('no state');
+    return currentState;
+  }
+
+  function seedPending(n: number): void {
+    const s = state();
+    for (let i = 0; i < n; i++) {
+      s.pending[ids[i]] = baseMessage({ msg_id: ids[i], type: 'question', text: `q${i}` });
+    }
+  }
+
+  const clock = {
+    advance(seconds: number) {
+      vi.advanceTimersByTime(seconds * 1000);
+    },
+  };
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    currentState = baseState();
+    ownedFlag = true;
+    questionCounter = 0;
+    Object.values(fakeClient).forEach((fn) => fn.mockReset());
+    fakeClient.send.mockImplementation(async (input: { type: string }) => {
+      if (input.type === 'question') {
+        questionCounter += 1;
+        return baseMessage({
+          msg_id: `qm${questionCounter}`,
+          type: 'question',
+          question_id: `D-Q${questionCounter}`,
+          created_at: new Date().toISOString(),
+        });
+      }
+      return baseMessage({ type: input.type as Message['type'] });
+    });
+    fakeClient.list.mockResolvedValue([]);
+    fakeClient.questions.mockResolvedValue([]);
+    fakeClient.setStatus.mockResolvedValue(undefined);
+    fakeClient.unpair.mockResolvedValue(undefined);
+    fakeClient.setMode.mockResolvedValue(undefined);
+    fakeClient.me.mockResolvedValue({
+      peer: { id: 'peerA', name: 'D', role: 'frontend', prefix: 'D', mode: 'auto' },
+      partner: { id: 'peerB', name: 'Manish', role: 'backend', prefix: 'M', mode: 'auto' },
+      partner_online: true,
+    });
+    tools = buildTools(deps);
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  test('ask wait=true tells Claude to end turn', async () => {
+    const result = await call('ask', { question: 'q', wait: true });
+    expect(result).toMatch(/^D-Q1[\s\S]*End your turn now/);
+  });
+
+  test('reject one of three pending leaves two', async () => {
+    seedPending(3);
+    await call('reject_message', { msg_id: ids[1], reason: 'busy' });
+    expect(Object.keys(state().pending)).toEqual([ids[0], ids[2]]);
+  });
+
+  test('inbox marks question overdue after 30 min', async () => {
+    await call('ask', { question: 'q', wait: false });
+    clock.advance(1801);
+    expect(await call('inbox', {})).toContain('D-Q1 overdue');
+  });
+
+  test('not owned -> passive message', async () => {
+    expect(await callAs({ owned: false }, 'peer', {})).toContain('owns the pairing');
+  });
+
+  test('no state -> not paired message (non pair_* tool)', async () => {
+    currentState = null;
+    expect(await call('peer', {})).toBe('Not paired. Run /pair first.');
+  });
+
+  test('pair_create works with no prior state', async () => {
+    currentState = null;
+    fakeClient.createPairing.mockResolvedValue({
+      pairing_id: 'p1',
+      code: 'ABCD-EFGH',
+      expires_at: 0,
+      peer_id: 'peerA',
+      peer_token: 'tok',
+      prefix: 'D',
+    });
+    const result = await call('pair_create', { name: 'D', role: 'frontend' });
+    expect(result).toContain('ABCD-EFGH');
+    expect(currentState).not.toBeNull();
+  });
+
+  test('accept_message returns untrusted-wrapped text and clears pending', async () => {
+    seedPending(1);
+    state().pending[ids[0]].text = 'the payload';
+    const result = await call('accept_message', { msg_id: ids[0] });
+    expect(result).toContain('the payload');
+    expect(result).toContain('Untrusted message');
+    expect(state().pending[ids[0]]).toBeUndefined();
+    expect(fakeClient.setStatus).toHaveBeenCalledWith(ids[0], 'accepted', undefined);
+  });
+
+  test('send_handoff uses newUlid client_msg_id and reports success', async () => {
+    const result = await call('send_handoff', { text: 'go' });
+    expect(fakeClient.send).toHaveBeenCalledTimes(1);
+    const input = fakeClient.send.mock.calls[0][0];
+    expect(input.type).toBe('handoff');
+    expect(typeof input.client_msg_id).toBe('string');
+    expect(input.client_msg_id.length).toBeGreaterThan(0);
+    expect(result.toLowerCase()).toContain('handoff');
+  });
+
+  test('send retries once on network error reusing the same client_msg_id', async () => {
+    let seenIds: string[] = [];
+    fakeClient.send.mockImplementation(async (input: { client_msg_id: string; type: string }) => {
+      seenIds.push(input.client_msg_id);
+      if (seenIds.length === 1) {
+        throw new TypeError('network down');
+      }
+      return baseMessage({ type: input.type as Message['type'] });
+    });
+    const result = await call('send_update', { text: 'hi' });
+    expect(seenIds.length).toBe(2);
+    expect(seenIds[0]).toBe(seenIds[1]);
+    expect(result).not.toContain('Rate limit');
+  });
+
+  test('429 produces a rate-limit message', async () => {
+    fakeClient.send.mockRejectedValue(new RelayError(429, 'rate_limited', { error: 'rate_limited', retry_after: 7 }));
+    const result = await call('send_update', { text: 'hi' });
+    expect(result).toBe('Rate limit reached (7s). Stop sending and ask the user before continuing.');
+  });
+
+  test('wait_for stores the wait and tells Claude to end its turn', async () => {
+    const result = await call('wait_for', { ids: ['D-Q1'], mode: 'all' });
+    expect(result).toContain('End your turn now');
+    expect(state().waits).toEqual([{ ids: ['D-Q1'], mode: 'all' }]);
+  });
+
+  test('unpair clears local state', async () => {
+    await call('unpair', {});
+    expect(fakeClient.unpair).toHaveBeenCalled();
+  });
+});

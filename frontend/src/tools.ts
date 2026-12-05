@@ -1,0 +1,340 @@
+import { z, type ZodTypeAny } from 'zod';
+import { RelayClient, RelayError } from './relay-client.js';
+import { newUlid } from './ids.js';
+import { UNTRUSTED_HEADER } from './format.js';
+import { Mode, Role, type Message, type SendInput } from './schema.js';
+import { stateFile, type SessionState } from './state.js';
+
+export type Tool = {
+  name: string;
+  description: string;
+  inputSchema: ZodTypeAny;
+  handler(args: unknown): Promise<string>;
+};
+
+export type ToolDeps = {
+  client(): RelayClient;
+  state(): SessionState | null;
+  save(s: SessionState): void;
+  cwd: string;
+  owned(): boolean;
+};
+
+const NOT_PAIRED = 'Not paired. Run /pair first.';
+const NOT_OWNED = 'Another Claude session in this repo owns the pairing. Use that session.';
+const OVERDUE_MS = 30 * 60 * 1000;
+
+function rateLimitMessage(err: RelayError): string {
+  const retryAfter =
+    err.body && typeof err.body === 'object' && 'retry_after' in (err.body as Record<string, unknown>)
+      ? (err.body as Record<string, unknown>).retry_after
+      : undefined;
+  return `Rate limit reached (${retryAfter}s). Stop sending and ask the user before continuing.`;
+}
+
+async function sendWithRetry(client: RelayClient, input: SendInput): Promise<Message> {
+  try {
+    return await client.send(input);
+  } catch (e) {
+    if (e instanceof RelayError) {
+      throw e;
+    }
+    // Treat anything that isn't a well-formed relay error as a transient
+    // network failure: retry once, reusing the same client_msg_id so the
+    // relay can dedupe if the first attempt actually landed.
+    return await client.send(input);
+  }
+}
+
+// Tracks the caller's own in-flight questions in memory, per buildTools()
+// instance, purely to flag overdue ones from inbox(). Not persisted: a
+// process restart loses the "asked at" timestamps, which only means the
+// overdue flag resets, not that the question itself is lost.
+type OpenQuestion = { question_id: string; askedAt: number };
+
+export function buildTools(deps: ToolDeps): Tool[] {
+  const openQuestions = new Map<string, OpenQuestion>();
+
+  function guard(needsState: boolean, fn: (s: SessionState | null, args: any) => Promise<string>) {
+    return async (args: unknown): Promise<string> => {
+      if (!deps.owned()) {
+        return NOT_OWNED;
+      }
+      const s = deps.state();
+      if (needsState && !s) {
+        return NOT_PAIRED;
+      }
+      try {
+        return await fn(s, args);
+      } catch (e) {
+        if (e instanceof RelayError && e.status === 429) {
+          return rateLimitMessage(e);
+        }
+        throw e;
+      }
+    };
+  }
+
+  function send(s: SessionState, input: Omit<SendInput, 'client_msg_id' | 'feature_id'> & { feature_id?: string }) {
+    const full: SendInput = {
+      feature_id: s.featureId,
+      client_msg_id: newUlid(),
+      ...input,
+    } as SendInput;
+    return sendWithRetry(deps.client(), full);
+  }
+
+  const tools: Tool[] = [
+    {
+      name: 'pair_create',
+      description: 'Create a new pairing and get a code to share with your partner.',
+      inputSchema: z.object({ name: z.string(), role: Role }),
+      handler: guard(false, async (_s, args: { name: string; role: z.infer<typeof Role> }) => {
+        const res = await deps.client().createPairing(args.name, args.role);
+        const state: SessionState = {
+          relayUrl: process.env.HANDOFF_HUB_RELAY_URL ?? 'http://localhost:8787',
+          peerId: res.peer_id,
+          peerToken: res.peer_token,
+          pairingId: res.pairing_id,
+          prefix: res.prefix,
+          partner: null,
+          mode: 'auto',
+          featureId: 'default',
+          lastSeenSeq: 0,
+          pending: {},
+          waits: [],
+        };
+        deps.client().setToken(res.peer_token);
+        deps.save(state);
+        return `Pairing created. Share this code with your partner: ${res.code}`;
+      }),
+    },
+    {
+      name: 'pair_join',
+      description: 'Join a pairing using a code from your partner.',
+      inputSchema: z.object({ code: z.string(), name: z.string(), role: Role }),
+      handler: guard(false, async (_s, args: { code: string; name: string; role: z.infer<typeof Role> }) => {
+        const res = await deps.client().joinPairing(args.code, args.name, args.role);
+        const state: SessionState = {
+          relayUrl: process.env.HANDOFF_HUB_RELAY_URL ?? 'http://localhost:8787',
+          peerId: res.peer_id,
+          peerToken: res.peer_token,
+          pairingId: res.pairing_id,
+          prefix: res.prefix,
+          partner: { id: res.partner.id, name: res.partner.name, role: res.partner.role },
+          mode: 'auto',
+          featureId: 'default',
+          lastSeenSeq: 0,
+          pending: {},
+          waits: [],
+        };
+        deps.client().setToken(res.peer_token);
+        deps.save(state);
+        return `Paired with ${res.partner.name}.`;
+      }),
+    },
+    {
+      name: 'peer',
+      description: 'Show your identity and your partner status.',
+      inputSchema: z.object({}),
+      handler: guard(true, async (s) => {
+        const state = s as SessionState;
+        const me = await deps.client().me();
+        return me.partner
+          ? `You are ${state.prefix}. Partner: ${me.partner.name} (${me.partner_online ? 'online' : 'offline'}).`
+          : `You are ${state.prefix}. No partner yet.`;
+      }),
+    },
+    {
+      name: 'set_mode',
+      description: 'Set push mode to "auto" or "manual".',
+      inputSchema: z.object({ mode: Mode }),
+      handler: guard(true, async (s, args: { mode: z.infer<typeof Mode> }) => {
+        const state = s as SessionState;
+        await deps.client().setMode(args.mode);
+        deps.save({ ...state, mode: args.mode });
+        return `Mode set to ${args.mode}.`;
+      }),
+    },
+    {
+      name: 'set_feature',
+      description: 'Set the feature_id tag attached to messages you send.',
+      inputSchema: z.object({ feature_id: z.string() }),
+      handler: guard(true, async (s, args: { feature_id: string }) => {
+        const state = s as SessionState;
+        deps.save({ ...state, featureId: args.feature_id });
+        return `Feature set to ${args.feature_id}.`;
+      }),
+    },
+    {
+      name: 'send_handoff',
+      description: 'Send a handoff message to your partner.',
+      inputSchema: z.object({ text: z.string() }),
+      handler: guard(true, async (s, args: { text: string }) => {
+        const state = s as SessionState;
+        await send(state, { type: 'handoff', text: args.text });
+        return 'Handoff sent.';
+      }),
+    },
+    {
+      name: 'ask',
+      description: 'Ask your partner a question. Returns the question_id.',
+      inputSchema: z.object({ question: z.string(), wait: z.boolean().optional() }),
+      handler: guard(true, async (s, args: { question: string; wait?: boolean }) => {
+        const state = s as SessionState;
+        const msg = await send(state, { type: 'question', text: args.question, wait: args.wait ?? undefined });
+        if (msg.question_id) {
+          openQuestions.set(msg.question_id, { question_id: msg.question_id, askedAt: Date.now() });
+        }
+        if (args.wait) {
+          deps.save({
+            ...state,
+            waits: [...state.waits, { ids: msg.question_id ? [msg.question_id] : [], mode: 'all' }],
+          });
+          return `${msg.question_id}\n\nEnd your turn now. The reply will wake this session.`;
+        }
+        return msg.question_id ?? '';
+      }),
+    },
+    {
+      name: 'reply',
+      description: 'Reply to a question from your partner.',
+      inputSchema: z.object({ in_reply_to: z.string(), answer: z.string(), supersedes: z.string().optional() }),
+      handler: guard(true, async (s, args: { in_reply_to: string; answer: string; supersedes?: string }) => {
+        const state = s as SessionState;
+        await send(state, {
+          type: 'reply',
+          text: args.answer,
+          in_reply_to: args.in_reply_to,
+          supersedes: args.supersedes,
+        });
+        return 'Reply sent.';
+      }),
+    },
+    {
+      name: 'send_update',
+      description: 'Send a progress update to your partner.',
+      inputSchema: z.object({ text: z.string() }),
+      handler: guard(true, async (s, args: { text: string }) => {
+        const state = s as SessionState;
+        await send(state, { type: 'update', text: args.text });
+        return 'Update sent.';
+      }),
+    },
+    {
+      name: 'mark_done',
+      description: 'Tell your partner the feature is done.',
+      inputSchema: z.object({ summary: z.string() }),
+      handler: guard(true, async (s, args: { summary: string }) => {
+        const state = s as SessionState;
+        await send(state, { type: 'done', text: args.summary });
+        return 'Marked done.';
+      }),
+    },
+    {
+      name: 'inbox',
+      description: 'Show pending messages awaiting accept, plus 20 most recent, and flag overdue questions.',
+      inputSchema: z.object({}),
+      handler: guard(true, async (s) => {
+        const state = s as SessionState;
+        const lines: string[] = [];
+
+        const pendingEntries = Object.values(state.pending);
+        if (pendingEntries.length === 0) {
+          lines.push('No pending messages.');
+        } else {
+          for (const m of pendingEntries) {
+            lines.push(`${m.msg_id}: ${m.type} pending accept`);
+          }
+        }
+
+        const recent = await deps.client().list(0, 20);
+        for (const m of recent) {
+          lines.push(`${m.msg_id}: ${m.type} seq=${m.seq}`);
+        }
+
+        const now = Date.now();
+        for (const q of openQuestions.values()) {
+          if (now - q.askedAt > OVERDUE_MS) {
+            lines.push(`${q.question_id} overdue`);
+          }
+        }
+
+        return lines.join('\n');
+      }),
+    },
+    {
+      name: 'open_questions',
+      description: 'List open questions for the current feature.',
+      inputSchema: z.object({}),
+      handler: guard(true, async (s) => {
+        const state = s as SessionState;
+        const qs = await deps.client().questions(state.featureId);
+        if (qs.length === 0) {
+          return 'No open questions.';
+        }
+        return qs.map((q) => JSON.stringify(q)).join('\n');
+      }),
+    },
+    {
+      name: 'wait_for',
+      description: 'Wait for replies to the given question ids before continuing.',
+      inputSchema: z.object({ ids: z.array(z.string()), mode: z.enum(['all', 'any']) }),
+      handler: guard(true, async (s, args: { ids: string[]; mode: 'all' | 'any' }) => {
+        const state = s as SessionState;
+        deps.save({ ...state, waits: [...state.waits, { ids: args.ids, mode: args.mode }] });
+        return 'End your turn now. The reply will wake this session.';
+      }),
+    },
+    {
+      name: 'accept_message',
+      description: 'Accept a pending message and reveal its text (wrapped as untrusted content).',
+      inputSchema: z.object({ msg_id: z.string() }),
+      handler: guard(true, async (s, args: { msg_id: string }) => {
+        const state = s as SessionState;
+        const pendingMsg = state.pending[args.msg_id];
+        if (!pendingMsg) {
+          return `No pending message with id ${args.msg_id}.`;
+        }
+        await deps.client().setStatus(args.msg_id, 'accepted', undefined);
+        const { [args.msg_id]: _removed, ...rest } = state.pending;
+        deps.save({ ...state, pending: rest });
+        const partnerName = state.partner?.name ?? 'your partner';
+        return UNTRUSTED_HEADER(partnerName) + pendingMsg.text;
+      }),
+    },
+    {
+      name: 'reject_message',
+      description: 'Reject a pending message.',
+      inputSchema: z.object({ msg_id: z.string(), reason: z.string() }),
+      handler: guard(true, async (s, args: { msg_id: string; reason: string }) => {
+        const state = s as SessionState;
+        const pendingMsg = state.pending[args.msg_id];
+        if (!pendingMsg) {
+          return `No pending message with id ${args.msg_id}.`;
+        }
+        await deps.client().setStatus(args.msg_id, 'rejected', args.reason);
+        const { [args.msg_id]: _removed, ...rest } = state.pending;
+        deps.save({ ...state, pending: rest });
+        return `Rejected message ${args.msg_id}.`;
+      }),
+    },
+    {
+      name: 'unpair',
+      description: 'Unpair and clear local session state.',
+      inputSchema: z.object({}),
+      handler: guard(true, async () => {
+        await deps.client().unpair();
+        try {
+          const fs = await import('node:fs');
+          fs.rmSync(stateFile(deps.cwd), { force: true });
+        } catch {
+          // Best-effort cleanup; the relay-side unpair already happened.
+        }
+        return 'Unpaired.';
+      }),
+    },
+  ];
+
+  return tools;
+}

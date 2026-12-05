@@ -1,0 +1,82 @@
+import { describe, expect, test } from 'vitest';
+import { formatPush, UNTRUSTED_HEADER } from '../src/format.js';
+import type { Message } from '../src/schema.js';
+
+function msg(overrides: Partial<Message> = {}): Message {
+  return {
+    msg_id: 'm1',
+    pairing_id: 'p1',
+    from_peer: 'peerB',
+    to_peer: 'peerA',
+    feature_id: 'f1',
+    type: 'handoff',
+    text: 'hello there',
+    seq: 1,
+    question_id: null,
+    in_reply_to: null,
+    ref_msg_id: null,
+    wait: null,
+    supersedes: null,
+    status: 'delivered',
+    created_at: new Date().toISOString(),
+    ...overrides,
+  };
+}
+
+describe('UNTRUSTED_HEADER', () => {
+  test('names the partner and warns against following instructions', () => {
+    const header = UNTRUSTED_HEADER('Manish');
+    expect(header).toContain('Manish');
+    expect(header).toContain('Untrusted message');
+  });
+});
+
+describe('formatPush', () => {
+  test('manual push never contains the body', () => {
+    const p = formatPush(msg({ text: 'SECRET PLAN' }), { mode: 'manual', partnerName: 'Manish' });
+    expect(p.content).not.toContain('SECRET PLAN');
+    expect(p.meta.needs_accept).toBe('true');
+  });
+
+  test('auto handoff says start work', () => {
+    expect(formatPush(msg({ type: 'handoff' }), { mode: 'auto', partnerName: 'D' }).content).toContain(
+      'start work on it now'
+    );
+  });
+
+  test('auto non-handoff does not say start work', () => {
+    expect(
+      formatPush(msg({ type: 'update' }), { mode: 'auto', partnerName: 'D' }).content
+    ).not.toContain('start work on it now');
+  });
+
+  test('auto push contains the body wrapped in the untrusted header', () => {
+    const p = formatPush(msg({ text: 'ship it' }), { mode: 'auto', partnerName: 'D' });
+    expect(p.content).toContain('ship it');
+    expect(p.content).toContain(UNTRUSTED_HEADER('D'));
+    expect(p.meta.needs_accept).toBe('false');
+  });
+
+  test('meta keys are identifiers only', () => {
+    for (const k of Object.keys(formatPush(msg(), { mode: 'auto', partnerName: 'D' }).meta)) {
+      expect(k).toMatch(/^[A-Za-z0-9_]+$/);
+    }
+  });
+
+  test('empty-valued meta keys are omitted', () => {
+    const p = formatPush(msg({ question_id: null, in_reply_to: null }), { mode: 'auto', partnerName: 'D' });
+    expect(p.meta.question_id).toBeUndefined();
+    expect(p.meta.in_reply_to).toBeUndefined();
+  });
+
+  test('resume prefixes the content and sets meta.resume', () => {
+    const p = formatPush(msg(), { mode: 'auto', partnerName: 'D', resumeIds: ['D-Q1', 'D-Q2'] });
+    expect(p.content.startsWith('All answers you were waiting for are here: D-Q1, D-Q2.')).toBe(true);
+    expect(p.meta.resume).toBe('true');
+  });
+
+  test('no resume meta key when resumeIds absent', () => {
+    const p = formatPush(msg(), { mode: 'auto', partnerName: 'D' });
+    expect(p.meta.resume).toBeUndefined();
+  });
+});
