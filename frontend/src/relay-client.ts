@@ -93,7 +93,17 @@ export class RelayClient {
     return (await res.json()) as T;
   }
 
-  async createPairing(name: string, role: Role): Promise<{ code: string; pairing_id: string; expires_at: string }> {
+  async createPairing(
+    name: string,
+    role: Role
+  ): Promise<{
+    pairing_id: string;
+    code: string;
+    expires_at: number;
+    peer_id: string;
+    peer_token: string;
+    prefix: string;
+  }> {
     return this.request('POST', '/v1/pairings', { body: { name, role }, auth: false });
   }
 
@@ -101,7 +111,13 @@ export class RelayClient {
     code: string,
     name: string,
     role: Role
-  ): Promise<{ peer_id: string; token: string; pairing_id: string }> {
+  ): Promise<{
+    pairing_id: string;
+    peer_id: string;
+    peer_token: string;
+    prefix: string;
+    partner: { id: string; name: string; role: Role; prefix: string };
+  }> {
     return this.request('POST', '/v1/pairings/join', { body: { code, name, role }, auth: false });
   }
 
