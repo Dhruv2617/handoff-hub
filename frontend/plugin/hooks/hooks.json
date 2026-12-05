@@ -20,6 +20,18 @@
           }
         ]
       }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "npx tsx \"${CLAUDE_PLUGIN_ROOT}/hooks/poll-wake.ts\"",
+            "asyncRewake": true,
+            "timeout": 630
+          }
+        ]
+      }
     ]
   }
 }

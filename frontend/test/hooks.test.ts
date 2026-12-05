@@ -1,7 +1,9 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
+import http from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { spawn, spawnSync } from 'node:child_process';
 import { afterAll, beforeAll, describe, expect, test } from 'vitest';
 import { saveState, type SessionState } from '../src/state.js';
 import type { Message } from '../src/schema.js';
@@ -80,6 +82,70 @@ function runHook(script: string, stdin: Record<string, unknown>, opts: { cwd?: s
   return res.stdout.trim();
 }
 
+/**
+ * Like runHook, but for hooks (poll-wake.ts) whose exit code is part of the
+ * contract rather than a crash signal: callers assert on it themselves.
+ *
+ * Uses async `spawn` rather than `spawnSync`: these tests also run a fake
+ * relay HTTP server in this same process, and `spawnSync` would block this
+ * process's event loop for the whole duration of the hook subprocess --
+ * including however long the hook's own long-poll takes -- which would
+ * starve that in-process server of the chance to ever respond, deadlocking
+ * the test.
+ */
+function runHookExpectCode(
+  script: string,
+  stdin: Record<string, unknown>,
+  env: Record<string, string | undefined> = {}
+): Promise<{ status: number | null; stdout: string; stderr: string }> {
+  const cwd = (stdin.cwd as string | undefined) ?? newCwd();
+  const payload = { ...stdin, cwd };
+  return new Promise((resolve, reject) => {
+    const child = spawn('npx', ['tsx', path.join(HOOKS_DIR, script)], {
+      env: { ...process.env, ...env },
+    });
+    let stdout = '';
+    let stderr = '';
+    const timer = setTimeout(() => {
+      child.kill();
+      reject(new Error(`hook ${script} timed out`));
+    }, 20000);
+    child.stdout.on('data', (chunk) => {
+      stdout += chunk;
+    });
+    child.stderr.on('data', (chunk) => {
+      stderr += chunk;
+    });
+    child.on('error', (err) => {
+      clearTimeout(timer);
+      reject(err);
+    });
+    child.on('close', (status) => {
+      clearTimeout(timer);
+      resolve({ status, stdout, stderr });
+    });
+    child.stdin.end(JSON.stringify(payload));
+  });
+}
+
+/**
+ * Starts a minimal fake relay server implementing just enough of
+ * GET /v1/messages/wait to drive poll-wake.ts in tests: `respond` decides
+ * the JSON body (an array of messages, or [] to simulate a timed-out poll).
+ */
+function startFakeRelay(respond: () => unknown): Promise<{ url: string; close(): void }> {
+  return new Promise((resolve) => {
+    const server = http.createServer((req, res) => {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify(respond()));
+    });
+    server.listen(0, '127.0.0.1', () => {
+      const { port } = server.address() as AddressInfo;
+      resolve({ url: `http://127.0.0.1:${port}`, close: () => server.close() });
+    });
+  });
+}
+
 describe('manual-gate.ts', () => {
   test('gate asks in manual mode', () => {
     const cwd = newCwd();
@@ -142,5 +208,52 @@ describe('session-start.ts', () => {
     expect(out).toContain('M-Q2');
     expect(out).toContain('Priya');
     expect(out).toContain('M-Q7');
+  });
+});
+
+describe('poll-wake.ts', () => {
+  test('exits 2 and prints the untrusted header when a message is waiting', async () => {
+    const relay = await startFakeRelay(() => [
+      baseMessage({ msg_id: 'M-WAKE', type: 'handoff', text: 'ship it', seq: 1 }),
+    ]);
+    try {
+      const cwd = newCwd();
+      saveState(cwd, baseState({ relayUrl: relay.url, lastSeenSeq: 0 }));
+      const result = await runHookExpectCode(
+        'poll-wake.ts',
+        { cwd },
+        { HANDOFF_HUB_NO_CHANNEL: '1', HANDOFF_HUB_POLL_TIMEOUT_SECONDS: '1' }
+      );
+      expect(result.status).toBe(2);
+      expect(result.stderr).toContain('Untrusted message from your paired partner Priya');
+      expect(result.stderr).toContain('ship it');
+    } finally {
+      relay.close();
+    }
+  });
+
+  test('exits 0 on timeout', async () => {
+    const relay = await startFakeRelay(() => []);
+    try {
+      const cwd = newCwd();
+      saveState(cwd, baseState({ relayUrl: relay.url, lastSeenSeq: 0 }));
+      const result = await runHookExpectCode(
+        'poll-wake.ts',
+        { cwd },
+        { HANDOFF_HUB_NO_CHANNEL: '1', HANDOFF_HUB_POLL_TIMEOUT_SECONDS: '1' }
+      );
+      expect(result.status).toBe(0);
+      expect(result.stderr).toBe('');
+    } finally {
+      relay.close();
+    }
+  });
+
+  test('is a no-op (exit 0, no request) when HANDOFF_HUB_NO_CHANNEL is unset', async () => {
+    const cwd = newCwd();
+    saveState(cwd, baseState({ relayUrl: 'http://127.0.0.1:1', lastSeenSeq: 0 }));
+    const result = await runHookExpectCode('poll-wake.ts', { cwd }, { HANDOFF_HUB_NO_CHANNEL: undefined });
+    expect(result.status).toBe(0);
+    expect(result.stderr).toBe('');
   });
 });
