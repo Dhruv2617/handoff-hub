@@ -1,5 +1,7 @@
 import pytest
+from fastapi.testclient import TestClient
 
+from hh_relay.app import create_app
 from hh_relay.db import open_db
 from hh_relay.ids import new_ulid
 from hh_relay.schema import SendInput
@@ -41,7 +43,13 @@ def pairing(store) -> dict:
     """Create and join a pairing: Dhruv (backend) + Manish (frontend)."""
     a = store.create_pairing("Dhruv", "backend")
     j = store.join_pairing(a["code"], "Manish", "frontend")
-    return {"pairing_id": a["pairing_id"], "d": a["peer_id"], "m": j["peer_id"]}
+    return {
+        "pairing_id": a["pairing_id"],
+        "d": a["peer_id"],
+        "m": j["peer_id"],
+        "d_token": a["peer_token"],
+        "m_token": j["peer_token"],
+    }
 
 
 @pytest.fixture
@@ -124,3 +132,107 @@ def status_of(db):
         return row["status"]
 
     return _status_of
+
+
+# --- HTTP API / SSE fixtures (Task 4) ---------------------------------------
+
+
+@pytest.fixture
+def client():
+    """A TestClient over a fresh app/store.
+
+    The Store here is built with db=None: sqlite3 connections are
+    check_same_thread=True, and starlette's TestClient drives the whole ASGI
+    app from its own background portal thread (spun up by `__enter__`, below)
+    rather than this fixture's thread. So the connection must be opened from
+    inside that thread, not here -- create_app's lifespan does that lazily on
+    first startup, which happens on the portal thread. Every later request
+    (even one issued from a separately-spawned Python thread, as in the
+    long-poll test) funnels through that same one portal thread, so the
+    connection is never touched from more than one OS thread.
+    """
+    store = Store(db=None)
+    app = create_app(store, rate_per_hour=20)
+    with TestClient(app) as c:
+        yield c
+
+
+def auth(token: str) -> dict:
+    return {"Authorization": f"Bearer {token}"}
+
+
+@pytest.fixture
+def _api_pairing(client) -> dict:
+    """Create and join a pairing over the real HTTP API: Dhruv (backend) + Manish (frontend).
+
+    Deliberately goes through `client` (not direct Store calls) so all sqlite
+    access happens on the TestClient's portal thread -- see the `client`
+    fixture's docstring.
+    """
+    created = client.post("/v1/pairings", json={"name": "Dhruv", "role": "backend"}).json()
+    joined = client.post(
+        "/v1/pairings/join",
+        json={"code": created["code"], "name": "Manish", "role": "frontend"},
+    ).json()
+    return {"d_token": created["peer_token"], "m_token": joined["peer_token"]}
+
+
+@pytest.fixture
+def d_token(_api_pairing) -> str:
+    return _api_pairing["d_token"]
+
+
+@pytest.fixture
+def m_token(_api_pairing) -> str:
+    return _api_pairing["m_token"]
+
+
+@pytest.fixture
+def x_token(client) -> str:
+    """A stranger: paired with someone else entirely, not with d/m."""
+    created = client.post("/v1/pairings", json={"name": "Xavier", "role": "other"}).json()
+    client.post(
+        "/v1/pairings/join",
+        json={"code": created["code"], "name": "Yara", "role": "other"},
+    )
+    return created["peer_token"]
+
+
+@pytest.fixture
+def send(client):
+    """send(client, token, text, **overrides) -> httpx.Response, posting a handoff."""
+
+    def _send(client, token, text, **overrides):
+        body = {
+            "type": "handoff",
+            "feature_id": "f",
+            "text": text,
+            "client_msg_id": new_ulid(),
+        }
+        body.update(overrides)
+        return client.post("/v1/messages", headers=auth(token), json=body)
+
+    return _send
+
+
+def iter_sse(resp):
+    """Parse an open SSE httpx streaming response into a generator of
+    {"id": ..., "event": ..., "data": ...} dicts, one per event block.
+    Comment-only lines (heartbeats, starting with ':') are skipped."""
+    event: dict = {}
+    for raw_line in resp.iter_lines():
+        line = raw_line if isinstance(raw_line, str) else raw_line.decode()
+        if line == "":
+            if event:
+                yield event
+                event = {}
+            continue
+        if line.startswith(":"):
+            continue
+        field, _, value = line.partition(":")
+        if value.startswith(" "):
+            value = value[1:]
+        if field == "data":
+            event["data"] = event.get("data", "") + value
+        else:
+            event[field] = value

@@ -11,8 +11,11 @@ dependencies = [
     "sse-starlette",
 ]
 
+[project.scripts]
+handoff-hub-relay = "hh_relay.main:run"
+
 [dependency-groups]
-dev = ["pytest"]
+dev = ["pytest", "httpx"]
 
 [build-system]
 requires = ["hatchling"]
@@ -23,3 +26,13 @@ packages = ["src/hh_relay"]
 
 [tool.uv]
 package = true
+
+[tool.pytest.ini_options]
+filterwarnings = [
+    # Starlette's TestClient warns that `httpx` is deprecated there in favor of
+    # the separate `httpx2` package. We intentionally stay on `httpx` (the
+    # project's one HTTP test dependency) rather than add another package for
+    # this; the warning is about starlette.testclient's internals, not our
+    # own code, so it is safe to silence explicitly.
+    "ignore:Using `httpx` with `starlette.testclient` is deprecated:starlette.exceptions.StarletteDeprecationWarning",
+]
