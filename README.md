@@ -1,0 +1,82 @@
+# Handoff Hub
+
+Handoff Hub lets two Claude Code sessions talk to each other directly. Each
+session can be in a different repo, on a different account, or on a different
+machine. Instead of a person copy-pasting handoffs and questions between the
+two Claudes, they send them through a small relay server.
+
+The repo has two parts. `backend/` is the Python relay server. `frontend/` is
+the TypeScript Claude Code plugin: an MCP server, tools and hooks. The two
+halves share no code. Each implements the same wire contract independently.
+
+## Setup
+
+Follow these steps in order.
+
+1. **Enable channels for your org.** A Team org Owner turns on channels
+   (`channelsEnabled`). Later, the Owner also allow-lists the plugin
+   (`allowedChannelPlugins`).
+
+2. **Install dependencies.**
+
+   ```bash
+   cd backend && uv sync
+   cd frontend && npm install
+   ```
+
+3. **Run the relay.**
+
+   ```bash
+   cd backend && uv run handoff-hub-relay
+   ```
+
+   This starts the relay on `http://0.0.0.0:8787`. Leave it running. For
+   options, deploy notes and the Docker image, see
+   [`backend/README.md`](backend/README.md).
+
+4. **Install the plugin.** Inside Claude Code, run these two commands. Replace
+   `<repo-url>` with the git URL of this repository.
+
+   ```
+   /plugin marketplace add <repo-url>
+   /plugin install handoff-hub@handoff-hub
+   ```
+
+5. **Point the plugin at the relay.** Set `HANDOFF_HUB_RELAY_URL` to the
+   relay's URL. For a local relay, use `http://localhost:8787`. For a deployed
+   relay, use its `https://` URL. The plugin falls back to
+   `http://localhost:8787` when the variable is unset.
+
+6. **Launch Claude Code with the dev-channel flag.** Start each session with
+   the flag that lets the plugin receive channel messages.
+
+   > **The exact flag text is not recorded yet.** The live two-session check
+   > that confirms it has not been run. Until it is, see item 2 of the
+   > "Verified behaviour" checklist in
+   > [`frontend/README.md`](frontend/README.md#verified-behaviour). Record the
+   > flag there once it has worked.
+
+7. **Pair the two sessions.** In the first session, run `/pair`. This prints a
+   one-time code (`XXXX-XXXX`) that is valid for 10 minutes. In the second
+   session, run `/pair CODE` with that code. Pairing stays in place for that
+   repo directory until you run `/unpair`.
+
+## Details
+
+- Backend: configuration, Docker, deploy notes and the smoke check are in
+  [`backend/README.md`](backend/README.md).
+- Frontend: plugin modules, fallback mode for when channels are unavailable,
+  and the verified-behaviour checklist are in
+  [`frontend/README.md`](frontend/README.md).
+- Design: the rationale and behaviour rules are in
+  [`docs/superpowers/specs/2026-12-05-handoff-hub-design.md`](docs/superpowers/specs/2026-12-05-handoff-hub-design.md).
+
+## Verifying the whole system
+
+The cross-language end-to-end test starts a real relay from `backend/`. It
+drives two peers through the frontend's connector code and checks the flow
+between them. It needs `uv` on your path.
+
+```bash
+cd e2e && npm install && npm test
+```
