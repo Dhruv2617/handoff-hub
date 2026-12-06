@@ -1,4 +1,4 @@
-# handoff-hub frontend
+# handoff-hub connector
 
 TypeScript side of Handoff Hub: an MCP server and supporting client/state
 modules that let a Claude Code session exchange handoffs and questions with
@@ -9,7 +9,7 @@ a paired partner session through the relay (see `../backend`).
 `@modelcontextprotocol/sdk` is pinned at the version that `npm install
 @modelcontextprotocol/sdk` resolved in this repo on 2026-12-05:
 
-- **Installed package version:** `1.32.2` (see `frontend/package.json` /
+- **Installed package version:** `1.32.2` (see `connector/package.json` /
   `package-lock.json`).
 - **`LATEST_PROTOCOL_VERSION`** exported by this version's `types.js`:
   `2025-11-25`.
@@ -79,12 +79,12 @@ asserts this directly.
 ## Plugin bundling
 
 `claude plugin install`/`/plugin install` copies only the plugin's own
-directory (`frontend/plugin/`) into Claude Code's plugin cache — it never
-reaches `frontend/src/` or `frontend/node_modules/`. Before this was fixed,
+directory (`connector/plugin/`) into Claude Code's plugin cache — it never
+reaches `connector/src/` or `connector/node_modules/`. Before this was fixed,
 `plugin/.mcp.json` ran `npx tsx ${CLAUDE_PLUGIN_ROOT}/../src/server.ts` and
 every hook script imported from `../../src/*.js`: both paths, and the actual
-dependency code (zod, ulid, the MCP SDK) in `frontend/node_modules/`, live
-*outside* `frontend/plugin/` and so would not exist in an installed copy.
+dependency code (zod, ulid, the MCP SDK) in `connector/node_modules/`, live
+*outside* `connector/plugin/` and so would not exist in an installed copy.
 
 Run this before installing or packaging the plugin:
 
@@ -100,11 +100,11 @@ hook script into single-file, dependency-inlined CommonJS outputs under
 `plugin/dist/hooks/manual-gate.js`, `plugin/dist/hooks/mode-gate.js`,
 `plugin/dist/hooks/poll-wake.js`. `plugin/.mcp.json` and
 `plugin/hooks/hooks.json` point at these bundles, not the raw `.ts` files.
-`plugin/dist/` is committed (unlike `frontend/dist/`, the ordinary `tsc`
+`plugin/dist/` is committed (unlike `connector/dist/`, the ordinary `tsc`
 build output, which stays gitignored) so a fresh checkout has something
-runnable to copy even before anyone runs `npm install` in `frontend/`.
+runnable to copy even before anyone runs `npm install` in `connector/`.
 `plugin/package.json` (`{"type": "commonjs"}`) keeps the bundles running as
-CommonJS regardless of `frontend/package.json`'s `"type": "module"` above it
+CommonJS regardless of `connector/package.json`'s `"type": "module"` above it
 in the installed, isolated copy.
 
 Verified by running each bundled file directly (real stdin/a real stdio MCP

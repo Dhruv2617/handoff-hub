@@ -5,7 +5,7 @@ session can be in a different repo, on a different account, or on a different
 machine. Instead of a person copy-pasting handoffs and questions between the
 two Claudes, they send them through a small relay server.
 
-The repo has two parts. `backend/` is the Python relay server. `frontend/` is
+The repo has two parts. `backend/` is the Python relay server. `connector/` is
 the TypeScript Claude Code plugin: an MCP server, tools and hooks. The two
 halves share no code. Each implements the same wire contract independently.
 
@@ -21,7 +21,7 @@ Follow these steps in order.
 
    ```bash
    (cd backend && uv sync)
-   (cd frontend && npm install)
+   (cd connector && npm install)
    ```
 
 3. **Run the relay.**
@@ -35,12 +35,12 @@ Follow these steps in order.
    [`backend/README.md`](backend/README.md).
 
 4. **Build the plugin bundle, then install the plugin.** `/plugin install`
-   copies only `frontend/plugin/` -- it never reaches `frontend/src/` or
-   `frontend/node_modules/`. Build the self-contained bundle first (see
-   "Plugin bundling" in [`frontend/README.md`](frontend/README.md) for why):
+   copies only `connector/plugin/` -- it never reaches `connector/src/` or
+   `connector/node_modules/`. Build the self-contained bundle first (see
+   "Plugin bundling" in [`connector/README.md`](connector/README.md) for why):
 
    ```bash
-   (cd frontend && npm run build:plugin)
+   (cd connector && npm run build:plugin)
    ```
 
    Then, inside Claude Code, run these two commands. Replace `<repo-url>`
@@ -62,7 +62,7 @@ Follow these steps in order.
    > **The exact flag text is not recorded yet.** The live two-session check
    > that confirms it has not been run. Until it is, see item 2 of the
    > "Verified behaviour" checklist in
-   > [`frontend/README.md`](frontend/README.md#verified-behaviour). Record the
+   > [`connector/README.md`](connector/README.md#verified-behaviour). Record the
    > flag there once it has worked.
 
 7. **Pair the two sessions.** In the first session, run `/pair`. This prints a
@@ -74,16 +74,16 @@ Follow these steps in order.
 
 - Backend: configuration, Docker, deploy notes and the smoke check are in
   [`backend/README.md`](backend/README.md).
-- Frontend: plugin modules, fallback mode for when channels are unavailable,
+- Connector: plugin modules, fallback mode for when channels are unavailable,
   and the verified-behaviour checklist are in
-  [`frontend/README.md`](frontend/README.md).
+  [`connector/README.md`](connector/README.md).
 - Design: the rationale and behaviour rules are in
   [`docs/superpowers/specs/2026-12-05-handoff-hub-design.md`](docs/superpowers/specs/2026-12-05-handoff-hub-design.md).
 
 ## Verifying the whole system
 
 The cross-language end-to-end test starts a real relay from `backend/`. It
-drives two peers through the frontend's connector code and checks the flow
+drives two peers through the connector's code and checks the flow
 between them. It needs `uv` on your path.
 
 ```bash

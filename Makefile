@@ -1,30 +1,30 @@
-.PHONY: install install-backend install-frontend dev backend frontend test clean
+.PHONY: install install-backend install-connector dev backend connector test clean
 
-install: install-backend install-frontend
+install: install-backend install-connector
 
 install-backend:
 	cd backend && uv sync
 
-install-frontend:
-	cd frontend && npm install
+install-connector:
+	cd connector && npm install
 
 backend:
 	./scripts/run-backend.sh
 
-frontend:
-	./scripts/run-frontend.sh
+connector:
+	./scripts/run-connector.sh
 
-# Runs relay (backend) and the MCP connector (frontend) together.
+# Runs relay (backend) and the MCP connector together.
 # Ctrl-C kills both.
 dev:
 	@trap 'kill 0' EXIT INT TERM; \
 	./scripts/run-backend.sh & \
-	./scripts/run-frontend.sh & \
+	./scripts/run-connector.sh & \
 	wait
 
 test:
 	cd backend && uv run pytest -q
-	cd frontend && npm test
+	cd connector && npm test
 
 clean:
-	rm -rf backend/.venv frontend/node_modules
+	rm -rf backend/.venv connector/node_modules

@@ -1,20 +1,20 @@
 #!/usr/bin/env node
 // C2: Claude Code's `/plugin install` copies only the plugin's own directory
-// (frontend/plugin/) into its plugin cache. Before this script existed,
+// (connector/plugin/) into its plugin cache. Before this script existed,
 // .mcp.json ran `npx tsx ${CLAUDE_PLUGIN_ROOT}/../src/server.ts` and every
 // hook script imported from `../../src/*.js` -- both reaching *outside*
-// frontend/plugin/, and frontend/src's dependencies (zod, ulid, the MCP SDK)
-// live in frontend/node_modules, also outside frontend/plugin/. None of that
+// connector/plugin/, and connector/src's dependencies (zod, ulid, the MCP SDK)
+// live in connector/node_modules, also outside connector/plugin/. None of that
 // would exist in an installed copy.
 //
 // This bundles the MCP server entry point and each hook script into
 // single-file (all dependencies inlined) CommonJS outputs under
-// frontend/plugin/dist/, so the installed plugin directory is fully
+// connector/plugin/dist/, so the installed plugin directory is fully
 // self-contained: nothing it runs needs to resolve a path or an import
-// outside frontend/plugin/.
+// outside connector/plugin/.
 //
 // Output format is deliberately CommonJS (not ESM): once installed, the
-// plugin directory is isolated from frontend/package.json's "type": "module"
+// plugin directory is isolated from connector/package.json's "type": "module"
 // -- there is no package.json of its own declaring a module type -- so a
 // bare `node foo.js` must work under Node's CommonJS default regardless of
 // what ends up alongside it.
@@ -55,4 +55,4 @@ for (const entry of entries) {
   });
 }
 
-console.log(`Built ${entries.length} plugin bundle(s) under frontend/plugin/dist/.`);
+console.log(`Built ${entries.length} plugin bundle(s) under connector/plugin/dist/.`);

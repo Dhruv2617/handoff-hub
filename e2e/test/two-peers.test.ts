@@ -6,18 +6,18 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { RelayClient } from '../../frontend/src/relay-client.js';
-import { startChannel } from '../../frontend/src/channel.js';
-import { buildTools, type Tool } from '../../frontend/src/tools.js';
-import { loadState, saveState, type SessionState } from '../../frontend/src/state.js';
-import type { FormattedPush } from '../../frontend/src/format.js';
+import { RelayClient } from '../../connector/src/relay-client.js';
+import { startChannel } from '../../connector/src/channel.js';
+import { buildTools, type Tool } from '../../connector/src/tools.js';
+import { loadState, saveState, type SessionState } from '../../connector/src/state.js';
+import type { FormattedPush } from '../../connector/src/format.js';
 
 // Real end-to-end test: a real Python subprocess relay (backend/), driven by
-// two real instances of the frontend's connector logic (tools.ts +
+// two real instances of the connector's logic (tools.ts +
 // channel.ts), talking to it over real HTTP/SSE. Per task-11-brief.md, this
 // exercises both halves of the already-reviewed-clean Handoff Hub together
 // for the first time. If something fails here, the fix belongs in the owning
-// task's code (backend/src/hh_relay/* or frontend/src/*), never in this test.
+// task's code (backend/src/hh_relay/* or connector/src/*), never in this test.
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, '..', '..');
@@ -160,7 +160,7 @@ async function waitForPushCount(peer: Peer, count: number, timeoutMs = 5000): Pr
   await waitUntil(() => peer.pushes.length >= count, timeoutMs);
 }
 
-describe('two-peer backend-first scenario (real backend subprocess + real frontend connectors)', () => {
+describe('two-peer backend-first scenario (real backend subprocess + real connector instances)', () => {
   let backendProcess: ChildProcess | null = null;
   let relayUrl: string;
   let scratchRoot: string;
