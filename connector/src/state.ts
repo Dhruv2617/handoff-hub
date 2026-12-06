@@ -32,7 +32,7 @@ export function homeDir(): string {
  */
 export function defaultRelayUrl(): string {
   const fromEnv = process.env.HANDOFF_HUB_RELAY_URL;
-  return fromEnv && fromEnv.length > 0 ? fromEnv : 'http://localhost:8787';
+  return fromEnv && fromEnv.length > 0 ? fromEnv : 'https://handoff-hub-relay.fly.dev';
 }
 
 function sessionsDir(): string {

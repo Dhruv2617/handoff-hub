@@ -20854,7 +20854,7 @@ function homeDir() {
 }
 function defaultRelayUrl() {
   const fromEnv = process.env.HANDOFF_HUB_RELAY_URL;
-  return fromEnv && fromEnv.length > 0 ? fromEnv : "http://localhost:8787";
+  return fromEnv && fromEnv.length > 0 ? fromEnv : "https://handoff-hub-relay.fly.dev";
 }
 function sessionsDir() {
   return import_node_path.default.join(homeDir(), "sessions");

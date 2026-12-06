@@ -11,52 +11,27 @@ halves share no code. Each implements the same wire contract independently.
 
 ## Setup
 
-Follow these steps in order.
+Each person does this once, in their own repo, their own Claude Code session.
+No local clone or build needed -- the plugin bundle is already committed.
 
 1. **Enable channels for your org.** A Team org Owner turns on channels
    (`channelsEnabled`). Later, the Owner also allow-lists the plugin
    (`allowedChannelPlugins`).
 
-2. **Install dependencies.**
-
-   ```bash
-   (cd backend && uv sync)
-   (cd connector && npm install)
-   ```
-
-3. **Run the relay.**
-
-   ```bash
-   cd backend && uv run handoff-hub-relay
-   ```
-
-   This starts the relay on `http://0.0.0.0:8787`. Leave it running. For
-   options, deploy notes and the Docker image, see
-   [`backend/README.md`](backend/README.md).
-
-4. **Build the plugin bundle, then install the plugin.** `/plugin install`
-   copies only `connector/plugin/` -- it never reaches `connector/src/` or
-   `connector/node_modules/`. Build the self-contained bundle first (see
-   "Plugin bundling" in [`connector/README.md`](connector/README.md) for why):
-
-   ```bash
-   (cd connector && npm run build:plugin)
-   ```
-
-   Then, inside Claude Code, run these two commands. Replace `<repo-url>`
-   with the git URL of this repository.
+2. **Install the plugin.** Inside Claude Code:
 
    ```
-   /plugin marketplace add <repo-url>
+   /plugin marketplace add https://github.com/Dhruv2617/handoff-hub
    /plugin install handoff-hub@handoff-hub
    ```
 
-5. **Point the plugin at the relay.** Set `HANDOFF_HUB_RELAY_URL` to the
-   relay's URL. For a local relay, use `http://localhost:8787`. For a deployed
-   relay, use its `https://` URL. The plugin falls back to
-   `http://localhost:8787` when the variable is unset.
+   By default the plugin talks to the shared relay at
+   `https://handoff-hub-relay.fly.dev` -- nothing else to configure. To use a
+   different relay (e.g. a local one for development), set
+   `HANDOFF_HUB_RELAY_URL` before launching Claude Code; see
+   [`backend/README.md`](backend/README.md) for running one yourself.
 
-6. **Launch Claude Code with the dev-channel flag.** Start each session with
+3. **Launch Claude Code with the dev-channel flag.** Start each session with
    the flag that lets the plugin receive channel messages.
 
    > **The exact flag text is not recorded yet.** The live two-session check
@@ -65,10 +40,25 @@ Follow these steps in order.
    > [`connector/README.md`](connector/README.md#verified-behaviour). Record the
    > flag there once it has worked.
 
-7. **Pair the two sessions.** In the first session, run `/pair`. This prints a
+4. **Pair the two sessions.** In the first session, run `/pair`. This prints a
    one-time code (`XXXX-XXXX`) that is valid for 10 minutes. In the second
    session, run `/pair CODE` with that code. Pairing stays in place for that
    repo directory until you run `/unpair`.
+
+## Running the relay yourself (optional)
+
+Only needed to develop against a local relay, or to self-host instead of the
+shared `fly.dev` one.
+
+```bash
+(cd backend && uv sync)
+cd backend && uv run handoff-hub-relay
+```
+
+This starts the relay on `http://0.0.0.0:8787`. For options, deploy notes and
+the Docker image, see [`backend/README.md`](backend/README.md). To build the
+plugin bundle yourself after changing `connector/src/`, see "Plugin bundling"
+in [`connector/README.md`](connector/README.md).
 
 ## Details
 
