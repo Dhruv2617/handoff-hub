@@ -204,6 +204,26 @@
     color: var(--border);
     padding: 0 6px;
   }
+
+  .icon-btn {
+    background: none;
+    border: none;
+    color: var(--muted);
+    cursor: pointer;
+    font-size: 13px;
+    line-height: 1;
+    padding: 2px 4px;
+    border-radius: 4px;
+  }
+  .icon-btn:hover { background: rgba(248,81,73,0.12); color: #f85149; }
+  .slot { position: relative; }
+  .slot .icon-btn {
+    position: absolute;
+    top: -4px; right: 14px;
+    opacity: 0;
+    transition: opacity 0.15s;
+  }
+  .slot:hover .icon-btn { opacity: 1; }
 </style>
 </head>
 <body>
@@ -290,6 +310,7 @@ function roomSlot(peer) {
   }
   const online = peer.last_seen && (Date.now() / 1000 - peer.last_seen) < 120;
   return `<div class="slot">
+    <button class="icon-btn" title="Exclude from room" onclick="removePeer('${peer.id}', '${peer.name}')">✕</button>
     <div class="avatar">${roleAvatar(peer.role)}<span class="status-dot${online ? ' online' : ''}"></span></div>
     <div class="slot-name">${peer.name}</div>
     <div class="slot-codename">${codename(peer.id)}</div>
@@ -305,6 +326,7 @@ function roomCard(pairing, peersInRoom) {
       <span class="home-icon">\u{1F3E0}</span>
       <span class="room-id" title="${pairing.id}">Room ${pairing.id.slice(0, 4)}&hellip;${pairing.id.slice(-4)}</span>
       ${badge(pairing.status)}
+      <button class="icon-btn" title="Delete room" onclick="deleteRoom('${pairing.id}')">\u{1F5D1}</button>
     </div>
     <div class="room-body">
       ${roomSlot(a)}
@@ -312,6 +334,55 @@ function roomCard(pairing, peersInRoom) {
       ${roomSlot(b)}
     </div>
   </div>`;
+}
+
+// --- Admin actions (delete room / exclude a member) -------------------------
+// Off by default on the relay (HH_ADMIN_TOKEN unset -> 503 on every call
+// below). When it is set, the browser holds the token in localStorage only
+// after the operator types it in once; it's never embedded in this page.
+let RELAY_ORIGIN = null;
+fetch('/api/config').then((r) => r.json()).then((c) => { RELAY_ORIGIN = c.relay_url; });
+
+function adminToken() {
+  let t = localStorage.getItem('hhAdminToken');
+  if (!t) {
+    t = window.prompt('Admin token (set via HH_ADMIN_TOKEN on the relay):');
+    if (t) localStorage.setItem('hhAdminToken', t);
+  }
+  return t;
+}
+
+async function adminDelete(path) {
+  const token = adminToken();
+  if (!token) return;
+  const res = await fetch(RELAY_ORIGIN + path, {
+    method: 'DELETE',
+    headers: { 'X-Admin-Token': token },
+  });
+  if (res.status === 401) {
+    localStorage.removeItem('hhAdminToken');
+    alert('Wrong admin token. Try again on the next click.');
+    return;
+  }
+  if (res.status === 503) {
+    alert('Admin actions are disabled on this relay (HH_ADMIN_TOKEN not set).');
+    return;
+  }
+  if (!res.ok && res.status !== 404) {
+    alert('Request failed: ' + res.status);
+    return;
+  }
+  refresh();
+}
+
+function deleteRoom(pairingId) {
+  if (!confirm('Delete this room and all its messages/questions? This cannot be undone.')) return;
+  adminDelete('/v1/admin/pairings/' + encodeURIComponent(pairingId));
+}
+
+function removePeer(peerId, name) {
+  if (!confirm(`Exclude ${name} from their room?`)) return;
+  adminDelete('/v1/admin/peers/' + encodeURIComponent(peerId));
 }
 
 function rooms(pairings, peers, emptyText) {

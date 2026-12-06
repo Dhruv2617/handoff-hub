@@ -5,6 +5,7 @@ from typing import Literal
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ValidationError
 from sse_starlette.event import ServerSentEvent
@@ -71,7 +72,7 @@ def _store_error_status(code: str) -> int:
     return 409
 
 
-def create_app(store: Store, rate_per_hour: int) -> FastAPI:
+def create_app(store: Store, rate_per_hour: int, admin_token: str | None = None) -> FastAPI:
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
         if store.db is None:
@@ -86,6 +87,18 @@ def create_app(store: Store, rate_per_hour: int) -> FastAPI:
 
     app = FastAPI(lifespan=lifespan)
     rate_limiter = RateLimiter(per_hour=rate_per_hour)
+
+    # Viewer (frontend/) is served on a different port, so the browser
+    # treats it as a different origin for fetch() -- CORS must allow it
+    # explicitly. This is not the admin auth: that's the X-Admin-Token
+    # header checked below. CORS alone would let anyone's browser JS call
+    # these routes; the token is what actually gates them.
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=["*"],
+        allow_methods=["DELETE"],
+        allow_headers=["X-Admin-Token"],
+    )
 
     @app.exception_handler(HTTPException)
     async def _http_exception_handler(_request: Request, exc: HTTPException) -> JSONResponse:
@@ -105,6 +118,16 @@ def create_app(store: Store, rate_per_hour: int) -> FastAPI:
         # "schema_invalid"} 400 shape POST /v1/messages already uses for its
         # own manual validation, per the plan's Global Constraints.
         return JSONResponse(status_code=400, content={"error": "schema_invalid"})
+
+    async def require_admin(request: Request):
+        """Gates the destructive admin routes below (delete a room, exclude
+        a member). Off by default: if HH_ADMIN_TOKEN isn't set, these routes
+        refuse everyone, including a valid-looking header, rather than
+        silently accepting an empty/missing expected value."""
+        if not admin_token:
+            raise HTTPException(status_code=503, detail={"error": "admin_disabled"})
+        if request.headers.get("x-admin-token") != admin_token:
+            raise HTTPException(status_code=401, detail={"error": "unauthorized"})
 
     async def auth(request: Request):
         """Bearer-token auth dependency. async def so it runs on the event loop
@@ -352,5 +375,22 @@ def create_app(store: Store, rate_per_hour: int) -> FastAPI:
             ping=25,
             ping_message_factory=lambda: ServerSentEvent(comment="hb"),
         )
+
+    @app.delete("/v1/admin/pairings/{pairing_id}", status_code=204)
+    async def admin_delete_pairing_route(pairing_id: str, _admin=Depends(require_admin)):
+        deleted = store.admin_delete_pairing(pairing_id)
+        if not deleted:
+            raise HTTPException(status_code=404, detail={"error": "pairing_not_found"})
+        return Response(status_code=204)
+
+    @app.delete("/v1/admin/peers/{peer_id}", status_code=204)
+    async def admin_remove_peer_route(peer_id: str, _admin=Depends(require_admin)):
+        partner = store.partner_of(peer_id)
+        removed = store.admin_remove_peer(peer_id)
+        if not removed:
+            raise HTTPException(status_code=404, detail={"error": "peer_not_found"})
+        if partner is not None:
+            notify_unpaired(partner["id"])
+        return Response(status_code=204)
 
     return app

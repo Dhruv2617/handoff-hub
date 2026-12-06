@@ -154,6 +154,46 @@ class Store:
                 (peer_id,),
             )
 
+    def admin_delete_pairing(self, pairing_id: str) -> bool:
+        """Permanently delete a pairing and everything under it (messages,
+        questions, features, pair codes, peers). Unlike unpair() -- which
+        just marks a pairing closed, keeping history -- this is for an
+        operator cleaning up stray/test data from the viewer. Returns False
+        if the pairing didn't exist."""
+        with self.db:
+            existed = self.db.execute("SELECT 1 FROM pairings WHERE id = ?", (pairing_id,)).fetchone()
+            if existed is None:
+                return False
+            self.db.execute("DELETE FROM messages WHERE pairing_id = ?", (pairing_id,))
+            self.db.execute("DELETE FROM questions WHERE pairing_id = ?", (pairing_id,))
+            self.db.execute("DELETE FROM features WHERE pairing_id = ?", (pairing_id,))
+            self.db.execute("DELETE FROM pair_codes WHERE pairing_id = ?", (pairing_id,))
+            self.db.execute("DELETE FROM peers WHERE pairing_id = ?", (pairing_id,))
+            self.db.execute("DELETE FROM pairings WHERE id = ?", (pairing_id,))
+            return True
+
+    def admin_remove_peer(self, peer_id: str) -> bool:
+        """Remove one peer from its pairing ('exclude a member'): that
+        peer's token stops authenticating immediately. If no peers remain
+        in the pairing afterward, delete the whole pairing too; otherwise
+        demote it back to 'pending' so a new partner can join with a fresh
+        code. Returns False if the peer didn't exist."""
+        with self.db:
+            row = self.db.execute("SELECT pairing_id FROM peers WHERE id = ?", (peer_id,)).fetchone()
+            if row is None:
+                return False
+            pairing_id = row["pairing_id"]
+            self.db.execute("DELETE FROM peers WHERE id = ?", (peer_id,))
+            remaining = self.db.execute(
+                "SELECT COUNT(*) AS n FROM peers WHERE pairing_id = ?", (pairing_id,)
+            ).fetchone()["n"]
+        if remaining == 0:
+            self.admin_delete_pairing(pairing_id)
+        else:
+            with self.db:
+                self.db.execute("UPDATE pairings SET status = 'pending' WHERE id = ?", (pairing_id,))
+        return True
+
     def _now_iso(self) -> str:
         return datetime.fromtimestamp(self.now(), tz=timezone.utc).isoformat()
 

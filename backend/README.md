@@ -12,9 +12,32 @@ Every variable the code reads (`backend/src/hh_relay/main.py`):
 | `PORT` | `8787` | TCP port uvicorn listens on. Platforms usually inject this. |
 | `HH_DB_PATH` | `./relay.db` | Path to the SQLite database file. Must be on persistent storage in deploys. The Dockerfile sets `/data/relay.db`. |
 | `HH_RATE_PER_HOUR` | `20` | Max message sends per sender in a rolling 3600 s window. |
+| `HH_ADMIN_TOKEN` | unset | Enables the admin routes (delete a room, exclude a member) used by the viewer's 🗑/✕ buttons. Unset by default: those routes then refuse every request with 503, including a request carrying a header. Set it to a random secret (`openssl rand -hex 24`) and keep it private -- anyone who has it can delete any pairing on this relay. |
 
 The server binds `0.0.0.0` on `PORT`. It serves plain HTTP. TLS is the job of
 the platform edge (see below).
+
+### Admin routes (delete a room / exclude a member)
+
+Gated by `HH_ADMIN_TOKEN` above, checked via the `X-Admin-Token` header (not
+`Authorization`, which is peer auth):
+
+- `DELETE /v1/admin/pairings/{pairing_id}` -- permanently deletes the
+  pairing and everything under it (messages, questions, features, pair
+  codes, peers). Unlike `/unpair` (peer self-service, just marks a pairing
+  `closed` and keeps history), this is a hard delete, meant for an operator
+  cleaning up stray/test rooms from the viewer.
+- `DELETE /v1/admin/peers/{peer_id}` -- removes one peer; that peer's token
+  stops authenticating immediately. If the pairing has no peers left
+  afterward it's deleted too; otherwise it's demoted back to `pending` so a
+  new partner can join with a fresh code.
+
+Both are also reachable from the viewer (`frontend/index.html`'s 🗑/✕
+buttons): the browser prompts for the token once and keeps it in
+`localStorage`, never embedded in the page itself. CORS is open on these two
+routes specifically so the viewer (a different origin -- different port
+locally, same host but via the relay's own origin in production) can call
+them; the token is what actually gates access, not CORS.
 
 ## Run locally
 

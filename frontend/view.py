@@ -16,6 +16,10 @@ from pathlib import Path
 
 DB_PATH = os.environ.get("HH_DB_PATH", str(Path(__file__).resolve().parent.parent / "backend" / "relay.db"))
 PORT = int(os.environ.get("HH_VIEW_PORT", "8788"))
+# Where the browser should send admin actions (delete room / remove member):
+# the relay's own HTTP API, a different origin from this viewer (different
+# port, or in production no port at all) -- see /api/config below.
+RELAY_URL = os.environ.get("HH_RELAY_URL", "http://localhost:8787")
 INDEX_HTML = Path(__file__).resolve().parent / "index.html"
 
 
@@ -53,6 +57,15 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
     def do_GET(self):
+        if self.path == "/api/config":
+            body = json.dumps({"relay_url": RELAY_URL}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+
         if self.path == "/api/state":
             try:
                 body = json.dumps(fetch_state()).encode()

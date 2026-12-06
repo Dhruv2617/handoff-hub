@@ -157,8 +157,22 @@ def client():
         yield c
 
 
+@pytest.fixture
+def admin_client():
+    """Like `client`, but with the admin routes enabled (HH_ADMIN_TOKEN set
+    to 'test-admin-token')."""
+    store = Store(db=None)
+    app = create_app(store, rate_per_hour=20, admin_token="test-admin-token")
+    with TestClient(app) as c:
+        yield c
+
+
 def auth(token: str) -> dict:
     return {"Authorization": f"Bearer {token}"}
+
+
+def admin_auth(token: str = "test-admin-token") -> dict:
+    return {"X-Admin-Token": token}
 
 
 @pytest.fixture

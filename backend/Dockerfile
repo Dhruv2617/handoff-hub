@@ -5,7 +5,8 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     UV_LINK_MODE=copy \
     UV_COMPILE_BYTECODE=1 \
     HH_DB_PATH=/data/relay.db \
-    HH_VIEW_PORT=8788
+    HH_VIEW_PORT=8788 \
+    HH_RELAY_URL=https://handoff-hub-relay.fly.dev
 
 RUN pip install --no-cache-dir uv
 

@@ -11,6 +11,7 @@ def run() -> None:
     port = int(os.environ.get("PORT", "8787"))
     db_path = os.environ.get("HH_DB_PATH", "./relay.db")
     rate_per_hour = int(os.environ.get("HH_RATE_PER_HOUR", "20"))
+    admin_token = os.environ.get("HH_ADMIN_TOKEN") or None
 
     # Opened here, at call time (not at module import time), on whatever thread
     # calls run(). uvicorn.run(...) below drives its event loop on this same
@@ -18,7 +19,7 @@ def run() -> None:
     # connection -- required because sqlite3 connections are
     # check_same_thread=True by default (see db.open_db).
     store = Store(open_db(db_path))
-    app = create_app(store, rate_per_hour)
+    app = create_app(store, rate_per_hour, admin_token)
     uvicorn.run(app, host="0.0.0.0", port=port)
 
 
