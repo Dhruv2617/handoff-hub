@@ -376,12 +376,10 @@ async function adminDelete(path) {
 }
 
 function deleteRoom(pairingId) {
-  if (!confirm('Delete this room and all its messages/questions? This cannot be undone.')) return;
   adminDelete('/v1/admin/pairings/' + encodeURIComponent(pairingId));
 }
 
 function removePeer(peerId, name) {
-  if (!confirm(`Exclude ${name} from their room?`)) return;
   adminDelete('/v1/admin/peers/' + encodeURIComponent(peerId));
 }
 
