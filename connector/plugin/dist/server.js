@@ -20859,8 +20859,17 @@ function homeDir() {
   return process.env.HANDOFF_HUB_HOME ?? import_node_path.default.join(import_node_os.default.homedir(), ".handoff-hub");
 }
 function defaultRelayUrl() {
+  const FALLBACK = "https://handoff-hub-relay.fly.dev";
   const fromEnv = process.env.HANDOFF_HUB_RELAY_URL;
-  return fromEnv && fromEnv.length > 0 ? fromEnv : "https://handoff-hub-relay.fly.dev";
+  if (!fromEnv) {
+    return FALLBACK;
+  }
+  try {
+    new URL(fromEnv);
+    return fromEnv;
+  } catch {
+    return FALLBACK;
+  }
 }
 function sessionsDir() {
   return import_node_path.default.join(homeDir(), "sessions");

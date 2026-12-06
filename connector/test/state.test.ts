@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from 'vitest';
 import { mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { loadState, saveState, stateFile, acquireLock, homeDir, SessionState } from '../src/state.js';
+import { loadState, saveState, stateFile, acquireLock, homeDir, defaultRelayUrl, SessionState } from '../src/state.js';
 import { RelayClient } from '../src/relay-client.js';
 
 let hhHome: string;
@@ -39,6 +39,37 @@ function sampleState(): SessionState {
 describe('homeDir', () => {
   test('respects HANDOFF_HUB_HOME env var', () => {
     expect(homeDir()).toBe(hhHome);
+  });
+});
+
+describe('defaultRelayUrl', () => {
+  afterEach(() => {
+    delete process.env.HANDOFF_HUB_RELAY_URL;
+  });
+
+  test('falls back to the baked-in default when unset', () => {
+    delete process.env.HANDOFF_HUB_RELAY_URL;
+    expect(defaultRelayUrl()).toBe('https://handoff-hub-relay.fly.dev');
+  });
+
+  test('falls back when the env var is an empty string', () => {
+    process.env.HANDOFF_HUB_RELAY_URL = '';
+    expect(defaultRelayUrl()).toBe('https://handoff-hub-relay.fly.dev');
+  });
+
+  test('regression: falls back when the host passes the literal, un-substituted "${HANDOFF_HUB_RELAY_URL}" template text through verbatim', () => {
+    // Reproduces a real failure: a host whose env-expansion doesn't
+    // recognize the variable passes this string as-is instead of leaving
+    // the key absent. `new URL(...)` throws on it -- synchronously, inside
+    // RelayClient's constructor, before the MCP server ever opens stdio --
+    // which the client can only report as a bare connection failure.
+    process.env.HANDOFF_HUB_RELAY_URL = '${HANDOFF_HUB_RELAY_URL}';
+    expect(defaultRelayUrl()).toBe('https://handoff-hub-relay.fly.dev');
+  });
+
+  test('uses a real env value when it is a valid URL', () => {
+    process.env.HANDOFF_HUB_RELAY_URL = 'https://relay.example.com';
+    expect(defaultRelayUrl()).toBe('https://relay.example.com');
   });
 });
 

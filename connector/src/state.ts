@@ -33,14 +33,31 @@ export function homeDir(): string {
 /**
  * The relay URL to use when nothing more specific (persisted session state)
  * is available. `.mcp.json` passes `${HANDOFF_HUB_RELAY_URL}` through
- * verbatim; some env-expansion implementations produce an empty string
- * rather than leaving the key absent when it's unset, which plain `??`
- * wouldn't catch (and `new URL('')` would throw) -- treat an empty string
- * the same as unset.
+ * verbatim. Two broken shapes have been observed in the wild from different
+ * hosts' env-expansion, and both must fall back to the baked-in default
+ * rather than crash the whole MCP server before it ever opens stdio (which
+ * the client can only report as a bare, undiagnosable connection failure):
+ * (1) an empty string rather than leaving the key absent when it's unset
+ * (plain `??` wouldn't catch this, and `new URL('')` throws); (2) the
+ * literal, un-substituted template text itself, e.g. the string
+ * "${HANDOFF_HUB_RELAY_URL}", passed straight through when the host's
+ * expansion doesn't recognize the variable -- `new URL(...)` throws on that
+ * too, synchronously, inside RelayClient's constructor. Validating the
+ * value is a real URL before trusting it catches both, and anything else
+ * malformed besides.
  */
 export function defaultRelayUrl(): string {
+  const FALLBACK = 'https://handoff-hub-relay.fly.dev';
   const fromEnv = process.env.HANDOFF_HUB_RELAY_URL;
-  return fromEnv && fromEnv.length > 0 ? fromEnv : 'https://handoff-hub-relay.fly.dev';
+  if (!fromEnv) {
+    return FALLBACK;
+  }
+  try {
+    new URL(fromEnv);
+    return fromEnv;
+  } catch {
+    return FALLBACK;
+  }
 }
 
 function sessionsDir(): string {
