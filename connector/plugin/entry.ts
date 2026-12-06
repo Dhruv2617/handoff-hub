@@ -10,9 +10,20 @@
 // src/server.ts directly.
 import { createServer } from '../src/server.js';
 
-createServer()
-  .connect()
-  .catch((err) => {
-    console.error(err);
-    process.exit(1);
-  });
+// createServer() itself runs synchronously (acquiring the lock, loading
+// session state, registering tools) before connect() ever touches the
+// transport. A throw there used to be an uncaught exception -- the process
+// exits before stdio ever opens, which Claude Code reports only as
+// "CONNECTION_CLOSED" with no diagnosis. Catch it here too, not just the
+// async connect() rejection below.
+try {
+  createServer()
+    .connect()
+    .catch((err) => {
+      console.error(err);
+      process.exit(1);
+    });
+} catch (err) {
+  console.error(err);
+  process.exit(1);
+}

@@ -43,8 +43,12 @@ function loadState(cwd) {
   if (!(0, import_node_fs.existsSync)(file)) {
     return null;
   }
-  const raw = (0, import_node_fs.readFileSync)(file, "utf8");
-  return JSON.parse(raw);
+  try {
+    const raw = (0, import_node_fs.readFileSync)(file, "utf8");
+    return JSON.parse(raw);
+  } catch {
+    return null;
+  }
 }
 function saveState(cwd, state) {
   const file = stateFile(cwd);

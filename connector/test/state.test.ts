@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from 'vitest';
-import { mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { loadState, saveState, stateFile, acquireLock, homeDir, SessionState } from '../src/state.js';
@@ -51,6 +51,13 @@ describe('state file round trip', () => {
   });
 
   test('loadState returns null when no state exists', () => {
+    expect(loadState(cwd)).toBeNull();
+  });
+
+  test('loadState returns null instead of throwing on a corrupt state file', () => {
+    const file = stateFile(cwd);
+    mkdirSync(path.dirname(file), { recursive: true });
+    writeFileSync(file, '{"not valid json');
     expect(loadState(cwd)).toBeNull();
   });
 });

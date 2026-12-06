@@ -49,8 +49,17 @@ export function loadState(cwd: string): SessionState | null {
   if (!existsSync(file)) {
     return null;
   }
-  const raw = readFileSync(file, 'utf8');
-  return JSON.parse(raw) as SessionState;
+  // A corrupt or partially-written file (e.g. from a process killed between
+  // saveState's write and rename, or an incompatible older schema) must not
+  // crash the whole MCP server at startup -- that reads to the client as a
+  // bare connection close with no diagnosis. Treat it the same as "no state"
+  // instead: the user re-pairs, same as a fresh install.
+  try {
+    const raw = readFileSync(file, 'utf8');
+    return JSON.parse(raw) as SessionState;
+  } catch {
+    return null;
+  }
 }
 
 export function saveState(cwd: string, state: SessionState): void {
