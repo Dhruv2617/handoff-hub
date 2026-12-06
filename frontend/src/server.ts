@@ -15,7 +15,7 @@ import {
 import { toJsonSchemaCompat } from '@modelcontextprotocol/sdk/server/zod-json-schema-compat.js';
 
 import { RelayClient } from './relay-client.js';
-import { acquireLock, loadState, saveState, stateFile, type SessionState } from './state.js';
+import { acquireLock, defaultRelayUrl, loadState, saveState, stateFile, type SessionState } from './state.js';
 import { buildTools, type Tool } from './tools.js';
 import { startChannel } from './channel.js';
 
@@ -40,10 +40,6 @@ export type HandoffHubServer = {
   connect(): Promise<void>;
   stop(): void;
 };
-
-function defaultRelayUrl(): string {
-  return process.env.HANDOFF_HUB_RELAY_URL ?? 'http://localhost:8787';
-}
 
 /**
  * Builds the handoff-hub MCP server: registers tools (from buildTools) over
@@ -76,9 +72,31 @@ export function createServer(opts: { cwd?: string } = {}): HandoffHubServer {
     channel = null;
   }
 
+  // I5: the single cleanup path for "this session is no longer paired",
+  // whether discovered via the channel's onUnpaired (relay says the partner
+  // unpaired) or driven locally by the unpair tool itself. Both must stop the
+  // channel and null out in-memory state -- not just delete the file --
+  // otherwise the stream keeps looping on 401s/stale tokens and a later
+  // save() (e.g. from set_feature) can resurrect the file from stale state.
+  function cleanupUnpaired(): void {
+    try {
+      rmSync(stateFile(cwd), { force: true });
+    } catch {
+      // Best-effort: the relay-side unpair already happened regardless.
+    }
+    state = null;
+    stopChannel();
+  }
+
   function restartChannel(): void {
     stopChannel();
     if (!lock.owned || !state) {
+      return;
+    }
+    // HANDOFF_HUB_NO_CHANNEL=1 opts into the Stop-hook fallback poller
+    // (poll-wake.ts) as the sole delivery path: the main server must not also
+    // run the channel in that mode, or the two race over lastSeenSeq.
+    if (process.env.HANDOFF_HUB_NO_CHANNEL === '1') {
       return;
     }
     client.setToken(state.peerToken);
@@ -94,15 +112,7 @@ export function createServer(opts: { cwd?: string } = {}): HandoffHubServer {
       push: async (p) => {
         await server.notification({ method: 'notifications/claude/channel', params: p });
       },
-      onUnpaired: () => {
-        try {
-          rmSync(stateFile(cwd), { force: true });
-        } catch {
-          // Best-effort: the relay-side unpair already happened regardless.
-        }
-        state = null;
-        stopChannel();
-      },
+      onUnpaired: cleanupUnpaired,
     });
   }
 
@@ -114,6 +124,7 @@ export function createServer(opts: { cwd?: string } = {}): HandoffHubServer {
     },
     cwd,
     owned: () => lock.owned,
+    onUnpaired: cleanupUnpaired,
   });
 
   // pair_create/pair_join write fresh session state via `save`, which above

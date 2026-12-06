@@ -79,7 +79,10 @@ describe('startChannel', () => {
   }
 
   function reply(questionId: string): Message {
-    return m({ type: 'reply', question_id: questionId, in_reply_to: 'some-question-msg-id' });
+    // Matches the real backend shape (backend/src/hh_relay/schema.py's
+    // Message / store.py's reply-construction): a reply's own question_id is
+    // always null, and in_reply_to carries the id of the question it answers.
+    return m({ type: 'reply', question_id: null, in_reply_to: questionId });
   }
 
   async function feed(messages: Message[]): Promise<void> {

@@ -43,8 +43,12 @@ async function main(): Promise<void> {
 
   // Guard against overlapping long-polls (e.g. two Stop events firing before
   // the previous poll finished): if another poll already owns the lock for
-  // this cwd, skip this invocation rather than race on lastSeenSeq.
-  const lock = acquireLock(cwd);
+  // this cwd, skip this invocation rather than race on lastSeenSeq. Uses its
+  // own lock kind ('poll-wake'), separate from the main server's lock: the
+  // MCP server process holds the main lock for its entire lifetime, so
+  // sharing it here would mean this poller could never run at all whenever
+  // the server is also up.
+  const lock = acquireLock(cwd, 'poll-wake');
   if (!lock.owned) {
     return;
   }
@@ -65,9 +69,17 @@ async function main(): Promise<void> {
     const mode = latest.mode;
 
     let maxSeq = latest.lastSeenSeq;
+    let pending = latest.pending;
     for (const msg of messages) {
       if (msg.seq <= latest.lastSeenSeq) {
         continue;
+      }
+      if (mode === 'manual') {
+        // Mirror channel.ts's manual-mode path: without this, accept_message
+        // later finds nothing in state.pending for a message this poller
+        // already reported, and reports "No pending message" even though the
+        // poller found it.
+        pending = { ...pending, [msg.msg_id]: msg };
       }
       const formatted = formatPush(msg, { mode, partnerName });
       process.stderr.write(formatted.content + '\n');
@@ -77,7 +89,7 @@ async function main(): Promise<void> {
     }
 
     if (maxSeq > latest.lastSeenSeq) {
-      saveState(cwd, { ...latest, lastSeenSeq: maxSeq });
+      saveState(cwd, { ...latest, pending, lastSeenSeq: maxSeq });
       process.exitCode = 2;
     }
   } finally {

@@ -5,7 +5,7 @@ import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { spawn, spawnSync } from 'node:child_process';
 import { afterAll, beforeAll, describe, expect, test } from 'vitest';
-import { saveState, type SessionState } from '../src/state.js';
+import { saveState, loadState, acquireLock, type SessionState } from '../src/state.js';
 import type { Message } from '../src/schema.js';
 
 const HOOKS_DIR = path.join(__dirname, '../plugin/hooks');
@@ -185,6 +185,37 @@ describe('manual-gate.ts', () => {
     expect(out.hookSpecificOutput.permissionDecision).toBe('allow');
     expect(out.hookSpecificOutput.hookEventName).toBe('PreToolUse');
   });
+
+  test('I3: gate asks (fails safe), not allows, when no state is found for the cwd', () => {
+    // No saveState call here: an empty cwd simulates the cwd mismatch
+    // between this hook's invocation directory and whatever directory the
+    // MCP server used when it first loaded state.
+    const emptyCwd = newCwd();
+    const input = {
+      tool_name: 'mcp__plugin_handoff-hub_handoff-hub__accept_message',
+      tool_input: { msg_id: 'M-UNKNOWN' },
+      cwd: emptyCwd,
+    };
+    const out = JSON.parse(runHook('manual-gate.ts', input));
+    expect(out.hookSpecificOutput.permissionDecision).toBe('ask');
+  });
+});
+
+describe('mode-gate.ts', () => {
+  test('I4: asks before switching to auto mode', () => {
+    const out = JSON.parse(
+      runHook('mode-gate.ts', { tool_name: 'mcp__plugin_handoff-hub_handoff-hub__set_mode', tool_input: { mode: 'auto' } })
+    );
+    expect(out.hookSpecificOutput.permissionDecision).toBe('ask');
+    expect(out.hookSpecificOutput.hookEventName).toBe('PreToolUse');
+  });
+
+  test('allows switching to manual mode straight through', () => {
+    const out = JSON.parse(
+      runHook('mode-gate.ts', { tool_name: 'mcp__plugin_handoff-hub_handoff-hub__set_mode', tool_input: { mode: 'manual' } })
+    );
+    expect(out.hookSpecificOutput.permissionDecision).toBe('allow');
+  });
 });
 
 describe('session-start.ts', () => {
@@ -255,5 +286,53 @@ describe('poll-wake.ts', () => {
     const result = await runHookExpectCode('poll-wake.ts', { cwd }, { HANDOFF_HUB_NO_CHANNEL: undefined });
     expect(result.status).toBe(0);
     expect(result.stderr).toBe('');
+  });
+
+  test('I7c: in manual mode, adds the found message to state.pending so a later accept_message can find it', async () => {
+    const relay = await startFakeRelay(() => [
+      baseMessage({ msg_id: 'M-WAKE-MANUAL', type: 'question', question_id: 'M-Q9', text: 'approve?', seq: 1 }),
+    ]);
+    try {
+      const cwd = newCwd();
+      saveState(cwd, baseState({ relayUrl: relay.url, mode: 'manual', lastSeenSeq: 0 }));
+      const result = await runHookExpectCode(
+        'poll-wake.ts',
+        { cwd },
+        { HANDOFF_HUB_NO_CHANNEL: '1', HANDOFF_HUB_POLL_TIMEOUT_SECONDS: '1' }
+      );
+      expect(result.status).toBe(2);
+      const saved = loadState(cwd);
+      expect(saved?.pending['M-WAKE-MANUAL']).toBeDefined();
+      expect(saved?.pending['M-WAKE-MANUAL'].question_id).toBe('M-Q9');
+    } finally {
+      relay.close();
+    }
+  });
+
+  test('I7a: uses its own lock, separate from the main server lock, so it is not blocked by it', async () => {
+    const relay = await startFakeRelay(() => [
+      baseMessage({ msg_id: 'M-WAKE-LOCK', type: 'handoff', text: 'still works', seq: 1 }),
+    ]);
+    try {
+      const cwd = newCwd();
+      saveState(cwd, baseState({ relayUrl: relay.url, lastSeenSeq: 0 }));
+      // Simulate the main MCP server process holding its own lock for this
+      // cwd for the server's whole lifetime.
+      const serverLock = acquireLock(cwd, 'main');
+      expect(serverLock.owned).toBe(true);
+      try {
+        const result = await runHookExpectCode(
+          'poll-wake.ts',
+          { cwd },
+          { HANDOFF_HUB_NO_CHANNEL: '1', HANDOFF_HUB_POLL_TIMEOUT_SECONDS: '1' }
+        );
+        expect(result.status).toBe(2);
+        expect(result.stderr).toContain('still works');
+      } finally {
+        serverLock.release();
+      }
+    } finally {
+      relay.close();
+    }
   });
 });

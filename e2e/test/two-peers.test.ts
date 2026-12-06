@@ -330,20 +330,14 @@ describe('two-peer backend-first scenario (real backend subprocess + real fronte
       expect(mDone).toBe('Marked done.');
 
       // --- The next send_update from either side hits feature_closed ---
-      // buildTools' guard() only special-cases 429 (rate limit) into a
-      // returned string; every other RelayError (including 409
-      // feature_closed) is rethrown by design, so the caller observes it as
-      // a thrown error, not a return value.
-      await expect(d.call('send_update', { text: 'still going?' })).rejects.toMatchObject({
-        name: 'RelayError',
-        status: 409,
-        code: 'feature_closed',
-      });
-      await expect(m.call('send_update', { text: 'still going?' })).rejects.toMatchObject({
-        name: 'RelayError',
-        status: 409,
-        code: 'feature_closed',
-      });
+      // buildTools' guard() surfaces every RelayError (not just 429 rate
+      // limiting) as readable text instead of a thrown error -- see I5/minor
+      // fixes in the final-review fix wave. feature_closed in particular
+      // must read as a clear, actionable message, not an opaque exception.
+      const dClosed = await d.call('send_update', { text: 'still going?' });
+      const mClosed = await m.call('send_update', { text: 'still going?' });
+      expect(dClosed).toContain('feature is already closed');
+      expect(mClosed).toContain('feature is already closed');
 
       d.channel?.stop();
       m.channel?.stop();

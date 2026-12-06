@@ -43,12 +43,23 @@ async function main(): Promise<void> {
   const questionId = pendingMsg?.question_id ?? msgId ?? 'unknown';
   const name = state?.partner?.name ?? 'your partner';
 
-  if (state?.mode === 'manual') {
-    emit('ask', `Accept ${type} ${questionId} from ${name}?`);
+  // Fail safe: only allow straight through when state was genuinely found
+  // AND its mode is explicitly 'auto'. If loadState found nothing (e.g. a
+  // cwd mismatch between this hook's invocation directory and whatever
+  // directory the MCP server used when it first loaded state), that must
+  // ask, not silently allow -- auto-allowing exactly when the gate can't
+  // determine the real mode defeats the point of the gate.
+  if (!state) {
+    emit('ask', `Handoff Hub state not found for this cwd; confirm manually before accepting ${type} ${questionId}.`);
     return;
   }
 
-  emit('allow', `Auto mode: accepting ${type} ${questionId} from ${name}.`);
+  if (state.mode === 'auto') {
+    emit('allow', `Auto mode: accepting ${type} ${questionId} from ${name}.`);
+    return;
+  }
+
+  emit('ask', `Accept ${type} ${questionId} from ${name}?`);
 }
 
 main()

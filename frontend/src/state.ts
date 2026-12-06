@@ -22,6 +22,19 @@ export function homeDir(): string {
   return process.env.HANDOFF_HUB_HOME ?? path.join(os.homedir(), '.handoff-hub');
 }
 
+/**
+ * The relay URL to use when nothing more specific (persisted session state)
+ * is available. `.mcp.json` passes `${HANDOFF_HUB_RELAY_URL}` through
+ * verbatim; some env-expansion implementations produce an empty string
+ * rather than leaving the key absent when it's unset, which plain `??`
+ * wouldn't catch (and `new URL('')` would throw) -- treat an empty string
+ * the same as unset.
+ */
+export function defaultRelayUrl(): string {
+  const fromEnv = process.env.HANDOFF_HUB_RELAY_URL;
+  return fromEnv && fromEnv.length > 0 ? fromEnv : 'http://localhost:8787';
+}
+
 function sessionsDir(): string {
   return path.join(homeDir(), 'sessions');
 }
@@ -57,9 +70,17 @@ function isAlive(pid: number): boolean {
   }
 }
 
-export function acquireLock(cwd: string): { owned: boolean; release(): void } {
+export function acquireLock(
+  cwd: string,
+  kind: string = 'main'
+): { owned: boolean; release(): void } {
   const file = stateFile(cwd);
-  const lockFile = `${file}.lock`;
+  // 'main' keeps the original filename (`${file}.lock`) so existing callers
+  // and state tied to it are unaffected. Any other kind gets its own,
+  // separate lock file -- e.g. poll-wake.ts's fallback poller must not be
+  // blocked by the main MCP server process's lock, which it holds for its
+  // entire lifetime (see I7 in the final-review fix wave).
+  const lockFile = kind === 'main' ? `${file}.lock` : `${file}.${kind}.lock`;
   mkdirSync(path.dirname(file), { recursive: true });
 
   const tryWrite = (): boolean => {

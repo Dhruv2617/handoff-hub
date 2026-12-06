@@ -3,7 +3,7 @@ import { RelayClient, RelayError } from './relay-client.js';
 import { newUlid } from './ids.js';
 import { UNTRUSTED_HEADER } from './format.js';
 import { Mode, Role, type Message, type SendInput } from './schema.js';
-import { stateFile, type SessionState } from './state.js';
+import { defaultRelayUrl, stateFile, type SessionState } from './state.js';
 
 export type Tool = {
   name: string;
@@ -18,7 +18,18 @@ export type ToolDeps = {
   save(s: SessionState): void;
   cwd: string;
   owned(): boolean;
+  /**
+   * Optional: called by the unpair tool after the relay-side unpair
+   * succeeds, so the caller (server.ts) can run the same cleanup it uses for
+   * a relay-reported unpaired event -- stop the channel and null out
+   * in-memory state, not just delete the file. Without this, the channel
+   * keeps looping on 401s with the stale token and a later save() can
+   * resurrect the file from stale in-memory state.
+   */
+  onUnpaired?(): void;
 };
+
+const FEATURE_ID_PATTERN = /^[A-Za-z0-9._-]+$/;
 
 const NOT_PAIRED = 'Not paired. Run /pair first.';
 const NOT_OWNED = 'Another Claude session in this repo owns the pairing. Use that session.';
@@ -30,6 +41,19 @@ function rateLimitMessage(err: RelayError): string {
       ? (err.body as Record<string, unknown>).retry_after
       : undefined;
   return `Rate limit reached (${retryAfter}s). Stop sending and ask the user before continuing.`;
+}
+
+// Any relay error that isn't a 429 (handled separately by rateLimitMessage)
+// used to be thrown as an opaque tool error. In particular, send_update after
+// a feature_closed should surface readable text, not an uncaught exception.
+function relayErrorMessage(err: RelayError): string {
+  if (err.status === 429) {
+    return rateLimitMessage(err);
+  }
+  if (err.code === 'feature_closed') {
+    return 'This feature is already closed (both peers marked it done). Call set_feature with a different feature_id to keep talking.';
+  }
+  return `Request failed: ${err.code}.`;
 }
 
 async function sendWithRetry(client: RelayClient, input: SendInput): Promise<Message> {
@@ -67,8 +91,8 @@ export function buildTools(deps: ToolDeps): Tool[] {
       try {
         return await fn(s, args);
       } catch (e) {
-        if (e instanceof RelayError && e.status === 429) {
-          return rateLimitMessage(e);
+        if (e instanceof RelayError) {
+          return relayErrorMessage(e);
         }
         throw e;
       }
@@ -92,7 +116,7 @@ export function buildTools(deps: ToolDeps): Tool[] {
       handler: guard(false, async (_s, args: { name: string; role: z.infer<typeof Role> }) => {
         const res = await deps.client().createPairing(args.name, args.role);
         const state: SessionState = {
-          relayUrl: process.env.HANDOFF_HUB_RELAY_URL ?? 'http://localhost:8787',
+          relayUrl: defaultRelayUrl(),
           peerId: res.peer_id,
           peerToken: res.peer_token,
           pairingId: res.pairing_id,
@@ -116,7 +140,7 @@ export function buildTools(deps: ToolDeps): Tool[] {
       handler: guard(false, async (_s, args: { code: string; name: string; role: z.infer<typeof Role> }) => {
         const res = await deps.client().joinPairing(args.code, args.name, args.role);
         const state: SessionState = {
-          relayUrl: process.env.HANDOFF_HUB_RELAY_URL ?? 'http://localhost:8787',
+          relayUrl: defaultRelayUrl(),
           peerId: res.peer_id,
           peerToken: res.peer_token,
           pairingId: res.pairing_id,
@@ -159,7 +183,9 @@ export function buildTools(deps: ToolDeps): Tool[] {
     {
       name: 'set_feature',
       description: 'Set the feature_id tag attached to messages you send.',
-      inputSchema: z.object({ feature_id: z.string() }),
+      inputSchema: z.object({
+        feature_id: z.string().min(1).max(64).regex(FEATURE_ID_PATTERN, 'feature_id must match ^[A-Za-z0-9._-]+$'),
+      }),
       handler: guard(true, async (s, args: { feature_id: string }) => {
         const state = s as SessionState;
         deps.save({ ...state, featureId: args.feature_id });
@@ -248,7 +274,13 @@ export function buildTools(deps: ToolDeps): Tool[] {
           }
         }
 
-        const recent = await deps.client().list(0, 20);
+        // list()'s pagination is "after_seq, ascending, capped at limit" --
+        // list(0, 20) is therefore the oldest 20, not the 20 most recent, and
+        // silently stops showing anything new once a pairing passes 20
+        // messages. Fetch state.lastSeenSeq - 20 forward (clamped at 0) so
+        // this is always the most recent messages instead.
+        const recentAfterSeq = Math.max(0, state.lastSeenSeq - 20);
+        const recent = await deps.client().list(recentAfterSeq, 20);
         for (const m of recent) {
           lines.push(`${m.msg_id}: ${m.type} seq=${m.seq}`);
         }
@@ -330,7 +362,7 @@ export function buildTools(deps: ToolDeps): Tool[] {
         const { [args.msg_id]: _removed, ...rest } = state.pending;
         deps.save({ ...state, pending: rest });
         const partnerName = state.partner?.name ?? 'your partner';
-        return UNTRUSTED_HEADER(partnerName) + pendingMsg.text;
+        return UNTRUSTED_HEADER(partnerName) + '\n\n' + pendingMsg.text;
       }),
     },
     {
@@ -355,11 +387,20 @@ export function buildTools(deps: ToolDeps): Tool[] {
       inputSchema: z.object({}),
       handler: guard(true, async () => {
         await deps.client().unpair();
-        try {
-          const fs = await import('node:fs');
-          fs.rmSync(stateFile(deps.cwd), { force: true });
-        } catch {
-          // Best-effort cleanup; the relay-side unpair already happened.
+        if (deps.onUnpaired) {
+          // Route through the same cleanup path server.ts's channel
+          // onUnpaired uses: stop the channel and null out in-memory state,
+          // not just delete the file. Without this, the channel keeps
+          // running on the now-dead token and a later save() can resurrect
+          // the file from stale in-memory state.
+          deps.onUnpaired();
+        } else {
+          try {
+            const fs = await import('node:fs');
+            fs.rmSync(stateFile(deps.cwd), { force: true });
+          } catch {
+            // Best-effort cleanup; the relay-side unpair already happened.
+          }
         }
         return 'Unpaired.';
       }),

@@ -1,5 +1,5 @@
 import type { RelayClient } from './relay-client.js';
-import type { Message } from './schema.js';
+import type { Message, Role } from './schema.js';
 import type { SessionState } from './state.js';
 import { formatPush, type FormattedPush } from './format.js';
 
@@ -61,11 +61,18 @@ export function startChannel(deps: ChannelDeps): { stop(): void } {
 
     let resumeIds: string[] | undefined;
     let waits = state.waits;
-    if (msg.question_id) {
-      answeredQuestionIds.add(msg.question_id);
+    // A real `reply` message (see backend/src/hh_relay/schema.py's Message
+    // and store.py's reply-construction) always has question_id: null -- the
+    // id of the question it answers is carried in in_reply_to instead.
+    // question_id is only ever set on the *question* message itself. So the
+    // id that resolves a wait_for/ask(wait=true) is in_reply_to for a reply,
+    // never msg.question_id.
+    const answeredQuestionId = msg.type === 'reply' ? msg.in_reply_to : null;
+    if (answeredQuestionId) {
+      answeredQuestionIds.add(answeredQuestionId);
       const remaining: SessionState['waits'] = [];
       for (const w of state.waits) {
-        if (!w.ids.includes(msg.question_id)) {
+        if (!w.ids.includes(answeredQuestionId)) {
           remaining.push(w);
           continue;
         }
@@ -100,7 +107,22 @@ export function startChannel(deps: ChannelDeps): { stop(): void } {
     void deps.push({ content: 'Your partner disconnected (unpaired).', meta: {} });
   };
 
-  const handle = deps.client.stream(deps.getState().lastSeenSeq, onMessage, onUnpaired);
+  // I6: the pairing creator's SessionState.partner is never filled in by
+  // pair_create (there is no partner yet at that point) and nothing else
+  // used to update it once one joined. The relay's SSE stream now emits a
+  // dedicated 'paired' event the first time it discovers a partner for a
+  // peer that didn't have one at connect time (see app.py's stream_route);
+  // persist it here so inbox/session-start/poll-wake and any "your partner"
+  // text all see the right name afterwards.
+  const onPaired = (partner: { id: string; name: string; role: Role }): void => {
+    const state = deps.getState();
+    if (state.partner && state.partner.id === partner.id && state.partner.name === partner.name && state.partner.role === partner.role) {
+      return;
+    }
+    deps.save({ ...state, partner: { id: partner.id, name: partner.name, role: partner.role } });
+  };
+
+  const handle = deps.client.stream(deps.getState().lastSeenSeq, onMessage, onUnpaired, onPaired);
 
   return {
     stop(): void {

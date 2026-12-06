@@ -70,6 +70,19 @@ describe('acquireLock', () => {
     writeFileSync(stateFile(cwd) + '.lock', '999999');
     expect(acquireLock(cwd).owned).toBe(true);
   });
+
+  test('a different lock kind for the same cwd is independent of the main lock', () => {
+    // I7: poll-wake.ts's fallback poller must not be blocked by the main MCP
+    // server process holding its own lock for the cwd's whole lifetime.
+    const main = acquireLock(cwd, 'main');
+    expect(main.owned).toBe(true);
+    const pollWake = acquireLock(cwd, 'poll-wake');
+    expect(pollWake.owned).toBe(true);
+    // And a second poll-wake invocation still can't double-acquire its own kind.
+    expect(acquireLock(cwd, 'poll-wake').owned).toBe(false);
+    main.release();
+    pollWake.release();
+  });
 });
 
 describe('RelayClient', () => {

@@ -159,7 +159,12 @@ export class RelayClient {
    * Subscribes to the SSE stream at /v1/stream, reconnecting with backoff
    * between 1s and 30s and resuming via Last-Event-ID on reconnect.
    */
-  stream(afterSeq: number, onMessage: (m: Message) => void, onUnpaired: () => void): { close(): void } {
+  stream(
+    afterSeq: number,
+    onMessage: (m: Message) => void,
+    onUnpaired: () => void,
+    onPaired?: (p: PeerPublic) => void
+  ): { close(): void } {
     let closed = false;
     let backoffMs = 1000;
     const maxBackoffMs = 30000;
@@ -203,6 +208,10 @@ export class RelayClient {
           const data = dataLines.join('\n');
           if (eventName === 'unpaired') {
             onUnpaired();
+          } else if (eventName === 'paired') {
+            if (onPaired && data.length > 0) {
+              onPaired(JSON.parse(data) as PeerPublic);
+            }
           } else if (eventName === 'message' && data.length > 0) {
             const parsed = JSON.parse(data) as Message;
             lastEventId = String(parsed.seq);

@@ -62,6 +62,8 @@ describe('buildTools', () => {
     unpair: vi.fn(),
   };
 
+  const onUnpaired = vi.fn();
+
   const deps = {
     client: () => fakeClient as unknown as import('../src/relay-client.js').RelayClient,
     state: () => currentState,
@@ -70,6 +72,7 @@ describe('buildTools', () => {
     },
     cwd: '/fake/cwd/for/tools-test',
     owned: () => ownedFlag,
+    onUnpaired,
   };
 
   let tools: ReturnType<typeof buildTools>;
@@ -118,6 +121,7 @@ describe('buildTools', () => {
     ownedFlag = true;
     questionCounter = 0;
     Object.values(fakeClient).forEach((fn) => fn.mockReset());
+    onUnpaired.mockReset();
     fakeClient.send.mockImplementation(async (input: { type: string }) => {
       if (input.type === 'question') {
         questionCounter += 1;
@@ -239,6 +243,12 @@ describe('buildTools', () => {
     expect(result).toBe('Rate limit reached (7s). Stop sending and ask the user before continuing.');
   });
 
+  test('send_update after feature_closed returns readable text, not a thrown error', async () => {
+    fakeClient.send.mockRejectedValue(new RelayError(409, 'feature_closed', { error: 'feature_closed' }));
+    const result = await call('send_update', { text: 'hi' });
+    expect(result).toContain('feature is already closed');
+  });
+
   test('wait_for stores the wait and tells Claude to end its turn', async () => {
     const result = await call('wait_for', { ids: ['D-Q1'], mode: 'all' });
     expect(result).toContain('End your turn now');
@@ -248,5 +258,20 @@ describe('buildTools', () => {
   test('unpair clears local state', async () => {
     await call('unpair', {});
     expect(fakeClient.unpair).toHaveBeenCalled();
+  });
+
+  test('unpair routes through the shared cleanup callback, not just file deletion', async () => {
+    // I5: unpair must stop the channel and null out in-memory state via the
+    // same cleanup path onUnpaired uses, not merely delete the state file --
+    // otherwise the channel keeps running with the now-dead token.
+    await call('unpair', {});
+    expect(onUnpaired).toHaveBeenCalledTimes(1);
+  });
+
+  test('after unpair, subsequent tool calls report Not paired', async () => {
+    await call('unpair', {});
+    currentState = null; // what the real onUnpaired callback would have done
+    const result = await call('peer', {});
+    expect(result).toBe('Not paired. Run /pair first.');
   });
 });
