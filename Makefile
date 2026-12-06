@@ -14,6 +14,9 @@ backend:
 connector:
 	./scripts/run-connector.sh
 
+ui:
+	python3 frontend/view.py
+
 # Runs relay (backend) and the MCP connector together.
 # Ctrl-C kills both.
 dev:

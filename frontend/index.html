@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Handoff Hub -- viewer</title>
+<style>
+  body { font: 13px/1.4 -apple-system, sans-serif; margin: 20px; color: #222; }
+  h1 { font-size: 18px; }
+  h2 { font-size: 14px; margin-top: 28px; color: #555; }
+  table { border-collapse: collapse; width: 100%; margin-top: 6px; }
+  th, td { border: 1px solid #ddd; padding: 4px 8px; text-align: left; vertical-align: top; }
+  th { background: #f5f5f5; font-weight: 600; }
+  tr:nth-child(even) { background: #fafafa; }
+  .status-open { color: #b45309; }
+  .status-answered, .status-active, .status-done { color: #15803d; }
+  .status-closed, .status-rejected { color: #999; }
+  .empty { color: #999; font-style: italic; }
+  .error { color: #b00; }
+  #updated { color: #999; font-size: 11px; }
+</style>
+</head>
+<body>
+<h1>Handoff Hub -- viewer</h1>
+<div id="updated">loading...</div>
+<div id="error" class="error"></div>
+
+<h2>Pairings</h2>
+<div id="pairings"></div>
+
+<h2>Peers</h2>
+<div id="peers"></div>
+
+<h2>Questions</h2>
+<div id="questions"></div>
+
+<h2>Messages (latest 200)</h2>
+<div id="messages"></div>
+
+<script>
+function table(rows, cols) {
+  if (!rows.length) return '<div class="empty">none</div>';
+  const head = '<tr>' + cols.map(c => `<th>${c}</th>`).join('') + '</tr>';
+  const body = rows.map(r =>
+    '<tr>' + cols.map(c => {
+      let v = r[c];
+      if (v === null || v === undefined) v = '';
+      const cls = c === 'status' ? ` class="status-${v}"` : '';
+      return `<td${cls}>${String(v)}</td>`;
+    }).join('') + '</tr>'
+  ).join('');
+  return `<table>${head}${body}</table>`;
+}
+
+async function refresh() {
+  try {
+    const res = await fetch('/api/state');
+    const data = await res.json();
+    if (data.error) {
+      document.getElementById('error').textContent = data.error;
+      return;
+    }
+    document.getElementById('error').textContent = '';
+    document.getElementById('updated').textContent = 'updated ' + new Date().toLocaleTimeString();
+    document.getElementById('pairings').innerHTML = table(data.pairings, ['id', 'status', 'created_at']);
+    document.getElementById('peers').innerHTML = table(data.peers, ['id', 'pairing_id', 'name', 'role', 'prefix', 'mode', 'last_seen']);
+    document.getElementById('questions').innerHTML = table(data.questions, ['pairing_id', 'question_id', 'feature_id', 'asked_by', 'status', 'answer_msg_id']);
+    document.getElementById('messages').innerHTML = table(data.messages, ['created_at', 'pairing_id', 'from_peer', 'to_peer', 'type', 'text', 'question_id', 'in_reply_to', 'status']);
+  } catch (e) {
+    document.getElementById('error').textContent = 'viewer cannot reach its own server: ' + e;
+  }
+}
+
+refresh();
+setInterval(refresh, 3000);
+</script>
+</body>
+</html>

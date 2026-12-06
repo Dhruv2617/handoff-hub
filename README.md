@@ -80,6 +80,21 @@ Follow these steps in order.
 - Design: the rationale and behaviour rules are in
   [`docs/superpowers/specs/2026-12-05-handoff-hub-design.md`](docs/superpowers/specs/2026-12-05-handoff-hub-design.md).
 
+## Viewer (dev convenience, not part of the product)
+
+A tiny read-only dashboard for poking at the relay's state while developing:
+pairings, peers, open questions and the last 200 messages. Not a product
+feature (the spec explicitly scopes out a dashboard) -- just a stdlib-only
+Python script that reads `backend/relay.db` directly. No auth needed; tokens
+in that table are already hashed.
+
+```bash
+make ui
+```
+
+Then open `http://localhost:8788`. Point it at a different db with
+`HH_DB_PATH=/path/to/relay.db make ui`.
+
 ## Verifying the whole system
 
 The cross-language end-to-end test starts a real relay from `backend/`. It
