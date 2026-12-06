@@ -1,25 +1,32 @@
 #!/usr/bin/env python3
-"""Read-only dashboard for the Handoff Hub relay's sqlite db.
+"""Read-only dashboard for the Handoff Hub relay's sqlite db, plus a thin
+admin proxy for the viewer's delete-room/exclude-member buttons.
 
-Not part of the product (the spec explicitly scopes out a dashboard).
-This is a dev convenience: a single stdlib-only HTTP server that reads
-backend/relay.db directly and serves a static page showing current
-pairings, peers, messages and questions. No writes, no auth needed --
-token_hash is already hashed, nothing secret is exposed.
+Not part of the product (the spec explicitly scopes out a dashboard). The
+dashboard itself does no writes -- token_hash is already hashed, nothing
+secret is exposed by reading the db. The admin proxy below is the one
+exception: it forwards DELETE requests to the relay's own admin routes,
+attaching HH_ADMIN_TOKEN itself (read from this process's environment --
+the same container as the relay, via backend/entrypoint.sh, so the same
+Fly secret reaches both). The browser making that request never sees or
+stores the token: it's a plain same-origin fetch with no header of its
+own. That also means anyone who can load this page can now trigger those
+deletes -- acceptable for a dev-only, not-publicly-linked viewer, but
+worth knowing if that assumption changes.
 """
 
 import json
 import os
 import sqlite3
+import urllib.error
+import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 DB_PATH = os.environ.get("HH_DB_PATH", str(Path(__file__).resolve().parent.parent / "backend" / "relay.db"))
 PORT = int(os.environ.get("HH_VIEW_PORT", "8788"))
-# Where the browser should send admin actions (delete room / remove member):
-# the relay's own HTTP API, a different origin from this viewer (different
-# port, or in production no port at all) -- see /api/config below.
 RELAY_URL = os.environ.get("HH_RELAY_URL", "http://localhost:8787")
+ADMIN_TOKEN = os.environ.get("HH_ADMIN_TOKEN")
 INDEX_HTML = Path(__file__).resolve().parent / "index.html"
 
 
@@ -57,15 +64,6 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
     def do_GET(self):
-        if self.path == "/api/config":
-            body = json.dumps({"relay_url": RELAY_URL}).encode()
-            self.send_response(200)
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
-            return
-
         if self.path == "/api/state":
             try:
                 body = json.dumps(fetch_state()).encode()
@@ -91,6 +89,39 @@ class Handler(BaseHTTPRequestHandler):
 
         self.send_response(404)
         self.end_headers()
+
+    def do_DELETE(self):
+        # /api/admin/pairings/<id> -> relay DELETE /v1/admin/pairings/<id>
+        # /api/admin/peers/<id>    -> relay DELETE /v1/admin/peers/<id>
+        parts = self.path.strip("/").split("/")
+        if len(parts) == 4 and parts[:2] == ["api", "admin"] and parts[2] in ("pairings", "peers"):
+            self._forward_admin_delete(parts[2], parts[3])
+            return
+        self.send_response(404)
+        self.end_headers()
+
+    def _forward_admin_delete(self, kind: str, resource_id: str) -> None:
+        if not ADMIN_TOKEN:
+            self._json_response(503, {"error": "admin_disabled"})
+            return
+        url = f"{RELAY_URL}/v1/admin/{kind}/{resource_id}"
+        req = urllib.request.Request(url, method="DELETE", headers={"X-Admin-Token": ADMIN_TOKEN})
+        try:
+            with urllib.request.urlopen(req, timeout=10):
+                self.send_response(204)
+                self.end_headers()
+        except urllib.error.HTTPError as exc:
+            self._json_response(exc.code, {"error": "relay_rejected", "status": exc.code})
+        except urllib.error.URLError as exc:
+            self._json_response(502, {"error": "relay_unreachable", "detail": str(exc.reason)})
+
+    def _json_response(self, status: int, payload: dict) -> None:
+        body = json.dumps(payload).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
 
 
 def run() -> None:

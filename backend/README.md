@@ -12,7 +12,7 @@ Every variable the code reads (`backend/src/hh_relay/main.py`):
 | `PORT` | `8787` | TCP port uvicorn listens on. Platforms usually inject this. |
 | `HH_DB_PATH` | `./relay.db` | Path to the SQLite database file. Must be on persistent storage in deploys. The Dockerfile sets `/data/relay.db`. |
 | `HH_RATE_PER_HOUR` | `20` | Max message sends per sender in a rolling 3600 s window. |
-| `HH_ADMIN_TOKEN` | unset | Enables the admin routes (delete a room, exclude a member) used by the viewer's 🗑/✕ buttons. Unset by default: those routes then refuse every request with 503, including a request carrying a header. Set it to a random secret (`openssl rand -hex 24`) and keep it private -- anyone who has it can delete any pairing on this relay. |
+| `HH_ADMIN_TOKEN` | unset | Enables the admin routes (delete a room, exclude a member) used by the viewer's 🗑/✕ buttons. Unset by default: those routes then refuse every request with 503. Set it to a random secret (`openssl rand -hex 24`); only the relay and the viewer process need to know it (they share a container, see below) -- the browser never does. |
 
 The server binds `0.0.0.0` on `PORT`. It serves plain HTTP. TLS is the job of
 the platform edge (see below).
@@ -32,12 +32,13 @@ Gated by `HH_ADMIN_TOKEN` above, checked via the `X-Admin-Token` header (not
   afterward it's deleted too; otherwise it's demoted back to `pending` so a
   new partner can join with a fresh code.
 
-Both are also reachable from the viewer (`frontend/index.html`'s 🗑/✕
-buttons): the browser prompts for the token once and keeps it in
-`localStorage`, never embedded in the page itself. CORS is open on these two
-routes specifically so the viewer (a different origin -- different port
-locally, same host but via the relay's own origin in production) can call
-them; the token is what actually gates access, not CORS.
+The viewer's 🗑/✕ buttons don't call these directly from the browser. They
+hit the viewer's own server (`frontend/view.py`'s `do_DELETE`, same origin,
+no CORS needed), which holds `HH_ADMIN_TOKEN` itself (same container, same
+env, via `backend/entrypoint.sh`) and forwards the request with the header
+attached. The browser never sees or stores the token -- which also means
+anyone who can load the viewer page can now trigger these deletes. Fine for
+a dev-only, not-publicly-linked viewer; keep that in mind if that changes.
 
 ## Run locally
 

@@ -5,7 +5,6 @@ from typing import Literal
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
-from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ValidationError
 from sse_starlette.event import ServerSentEvent
@@ -87,18 +86,6 @@ def create_app(store: Store, rate_per_hour: int, admin_token: str | None = None)
 
     app = FastAPI(lifespan=lifespan)
     rate_limiter = RateLimiter(per_hour=rate_per_hour)
-
-    # Viewer (frontend/) is served on a different port, so the browser
-    # treats it as a different origin for fetch() -- CORS must allow it
-    # explicitly. This is not the admin auth: that's the X-Admin-Token
-    # header checked below. CORS alone would let anyone's browser JS call
-    # these routes; the token is what actually gates them.
-    app.add_middleware(
-        CORSMiddleware,
-        allow_origins=["*"],
-        allow_methods=["DELETE"],
-        allow_headers=["X-Admin-Token"],
-    )
 
     @app.exception_handler(HTTPException)
     async def _http_exception_handler(_request: Request, exc: HTTPException) -> JSONResponse:

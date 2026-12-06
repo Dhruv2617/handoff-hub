@@ -310,7 +310,7 @@ function roomSlot(peer) {
   }
   const online = peer.last_seen && (Date.now() / 1000 - peer.last_seen) < 120;
   return `<div class="slot">
-    <button class="icon-btn" title="Exclude from room" onclick="removePeer('${peer.id}', '${peer.name}')">✕</button>
+    <button class="icon-btn" title="Exclude from room" onclick="removePeer('${peer.id}')">✕</button>
     <div class="avatar">${roleAvatar(peer.role)}<span class="status-dot${online ? ' online' : ''}"></span></div>
     <div class="slot-name">${peer.name}</div>
     <div class="slot-codename">${codename(peer.id)}</div>
@@ -337,35 +337,13 @@ function roomCard(pairing, peersInRoom) {
 }
 
 // --- Admin actions (delete room / exclude a member) -------------------------
-// Off by default on the relay (HH_ADMIN_TOKEN unset -> 503 on every call
-// below). When it is set, the browser holds the token in localStorage only
-// after the operator types it in once; it's never embedded in this page.
-let RELAY_ORIGIN = null;
-fetch('/api/config').then((r) => r.json()).then((c) => { RELAY_ORIGIN = c.relay_url; });
-
-function adminToken() {
-  let t = localStorage.getItem('hhAdminToken');
-  if (!t) {
-    t = window.prompt('Admin token (set via HH_ADMIN_TOKEN on the relay):');
-    if (t) localStorage.setItem('hhAdminToken', t);
-  }
-  return t;
-}
-
+// This page never sees HH_ADMIN_TOKEN: it calls this viewer's own server
+// (same origin, no CORS needed), which holds the token server-side and
+// forwards the DELETE to the relay itself (see view.py's do_DELETE).
 async function adminDelete(path) {
-  const token = adminToken();
-  if (!token) return;
-  const res = await fetch(RELAY_ORIGIN + path, {
-    method: 'DELETE',
-    headers: { 'X-Admin-Token': token },
-  });
-  if (res.status === 401) {
-    localStorage.removeItem('hhAdminToken');
-    alert('Wrong admin token. Try again on the next click.');
-    return;
-  }
+  const res = await fetch(path, { method: 'DELETE' });
   if (res.status === 503) {
-    alert('Admin actions are disabled on this relay (HH_ADMIN_TOKEN not set).');
+    alert('Admin actions are disabled (HH_ADMIN_TOKEN not set on the relay).');
     return;
   }
   if (!res.ok && res.status !== 404) {
@@ -376,11 +354,11 @@ async function adminDelete(path) {
 }
 
 function deleteRoom(pairingId) {
-  adminDelete('/v1/admin/pairings/' + encodeURIComponent(pairingId));
+  adminDelete('/api/admin/pairings/' + encodeURIComponent(pairingId));
 }
 
-function removePeer(peerId, name) {
-  adminDelete('/v1/admin/peers/' + encodeURIComponent(peerId));
+function removePeer(peerId) {
+  adminDelete('/api/admin/peers/' + encodeURIComponent(peerId));
 }
 
 function rooms(pairings, peers, emptyText) {
