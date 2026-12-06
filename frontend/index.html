@@ -121,6 +121,89 @@
     margin-bottom: 20px;
     font-size: 13px;
   }
+
+  .rooms-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
+    gap: 14px;
+  }
+  .room {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 14px 16px 18px;
+  }
+  .room-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 14px;
+  }
+  .home-icon { font-size: 15px; }
+  .room-id {
+    font-family: ui-monospace, "SF Mono", Menlo, monospace;
+    font-size: 12px;
+    color: var(--muted);
+  }
+  .room-head .badge { margin-left: auto; }
+  .room-body {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .slot {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    text-align: center;
+    gap: 2px;
+    min-width: 0;
+  }
+  .avatar {
+    position: relative;
+    width: 48px; height: 48px;
+    border-radius: 50%;
+    background: rgba(88,166,255,0.12);
+    border: 1px solid rgba(88,166,255,0.3);
+    display: flex; align-items: center; justify-content: center;
+    font-size: 22px;
+    margin-bottom: 6px;
+  }
+  .avatar-empty {
+    background: transparent;
+    border: 1px dashed var(--border);
+    color: var(--muted);
+    animation: pulse 1.8s ease-in-out infinite;
+  }
+  @keyframes pulse {
+    0%, 100% { opacity: 0.45; }
+    50% { opacity: 1; }
+  }
+  .status-dot {
+    position: absolute;
+    right: -2px; bottom: -2px;
+    width: 11px; height: 11px;
+    border-radius: 50%;
+    background: var(--muted);
+    border: 2px solid var(--panel);
+  }
+  .status-dot.online { background: var(--ok); }
+  .slot-name { font-size: 13px; font-weight: 600; }
+  .slot-codename { font-size: 11px; color: var(--accent); font-style: italic; }
+  .slot-codename.empty-text { color: var(--muted); font-style: normal; }
+  .slot-id {
+    font-family: ui-monospace, "SF Mono", Menlo, monospace;
+    font-size: 10px;
+    color: var(--muted);
+  }
+  .connector {
+    flex: 0 0 auto;
+    font-size: 16px;
+    color: var(--border);
+    padding: 0 6px;
+  }
 </style>
 </head>
 <body>
@@ -141,8 +224,8 @@
   </div>
 
   <section>
-    <h2>Pairings</h2>
-    <div id="pairings" class="card"></div>
+    <h2>Rooms</h2>
+    <div id="pairings"></div>
   </section>
 
   <section>
@@ -174,6 +257,70 @@ function ts(v) {
   if (!v) return '';
   const d = typeof v === 'number' ? new Date(v * 1000) : new Date(v);
   return isNaN(d) ? v : d.toLocaleString();
+}
+
+// Deterministic "cool name" per peer id, so the same person keeps the same
+// nickname across refreshes without the server tracking anything extra.
+const ADJ = ['Swift','Calm','Brave','Clever','Quiet','Bold','Lucky','Bright',
+  'Sly','Mellow','Jolly','Fuzzy','Nimble','Steady','Wild','Cosmic'];
+const ANIMAL = ['Falcon','Tiger','Otter','Fox','Panda','Wolf','Hawk','Lynx',
+  'Raven','Koala','Dolphin','Badger','Heron','Puma','Yak','Gecko'];
+function hashStr(s) {
+  let h = 0;
+  for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) | 0;
+  return Math.abs(h);
+}
+function codename(id) {
+  const h = hashStr(id);
+  return ADJ[h % ADJ.length] + ' ' + ANIMAL[(h >> 4) % ANIMAL.length];
+}
+function roleAvatar(role) {
+  if (role === 'backend') return '\u{1F9D1}‍\u{1F4BB}'; // 🧑‍💻
+  if (role === 'frontend') return '\u{1F3A8}'; // 🎨
+  return '\u{1F642}'; // 🙂
+}
+
+function roomSlot(peer) {
+  if (!peer) {
+    return `<div class="slot">
+      <div class="avatar avatar-empty">\u{1F464}</div>
+      <div class="slot-name">Waiting&hellip;</div>
+      <div class="slot-codename empty-text">empty seat</div>
+    </div>`;
+  }
+  const online = peer.last_seen && (Date.now() / 1000 - peer.last_seen) < 120;
+  return `<div class="slot">
+    <div class="avatar">${roleAvatar(peer.role)}<span class="status-dot${online ? ' online' : ''}"></span></div>
+    <div class="slot-name">${peer.name}</div>
+    <div class="slot-codename">${codename(peer.id)}</div>
+    <div class="slot-id" title="${peer.id}">${peer.id.slice(0, 4)}&hellip;${peer.id.slice(-4)}</div>
+  </div>`;
+}
+
+function roomCard(pairing, peersInRoom) {
+  const a = peersInRoom[0] ?? null;
+  const b = peersInRoom[1] ?? null;
+  return `<div class="room">
+    <div class="room-head">
+      <span class="home-icon">\u{1F3E0}</span>
+      <span class="room-id" title="${pairing.id}">Room ${pairing.id.slice(0, 4)}&hellip;${pairing.id.slice(-4)}</span>
+      ${badge(pairing.status)}
+    </div>
+    <div class="room-body">
+      ${roomSlot(a)}
+      <div class="connector">${a && b ? '\u{1F517}' : '⋯'}</div>
+      ${roomSlot(b)}
+    </div>
+  </div>`;
+}
+
+function rooms(pairings, peers, emptyText) {
+  if (!pairings.length) return `<div class="empty">${emptyText}</div>`;
+  const byPairing = {};
+  for (const p of peers) (byPairing[p.pairing_id] ??= []).push(p);
+  return `<div class="rooms-grid">${pairings.map((p) =>
+    roomCard(p, byPairing[p.id] ?? [])
+  ).join('')}</div>`;
 }
 
 const RENDER = {
@@ -216,10 +363,9 @@ async function refresh() {
     document.getElementById('stat-open').textContent = openQuestions;
     document.getElementById('stat-messages').textContent = data.messages.length;
 
-    document.getElementById('pairings').innerHTML = table(
-      data.pairings, ['id', 'status', 'created_at'],
-      ['Id', 'Status', 'Created'],
-      'No pairings yet -- run /pair in one session and /pair CODE in the other.'
+    document.getElementById('pairings').innerHTML = rooms(
+      data.pairings, data.peers,
+      'No rooms yet -- run /pair in one session and /pair CODE in the other.'
     );
     document.getElementById('peers').innerHTML = table(
       data.peers, ['name', 'role', 'prefix', 'mode', 'delivery', 'last_seen'],
