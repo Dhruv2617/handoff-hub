@@ -9,17 +9,17 @@ install-frontend:
 	cd frontend && npm install
 
 backend:
-	cd backend && uv run handoff-hub-relay
+	./scripts/run-backend.sh
 
 frontend:
-	cd frontend && node plugin/dist/server.js
+	./scripts/run-frontend.sh
 
 # Runs relay (backend) and the MCP connector (frontend) together.
 # Ctrl-C kills both.
 dev:
 	@trap 'kill 0' EXIT INT TERM; \
-	( cd backend && uv run handoff-hub-relay ) & \
-	( cd frontend && node plugin/dist/server.js ) & \
+	./scripts/run-backend.sh & \
+	./scripts/run-frontend.sh & \
 	wait
 
 test:
