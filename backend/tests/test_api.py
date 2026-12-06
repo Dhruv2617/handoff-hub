@@ -201,3 +201,107 @@ def test_long_poll_returns_when_partner_sends(client, d_token, m_token):
 def test_long_poll_times_out_empty(client, m_token):
     r = client.get("/v1/messages/wait?after_seq=0&timeout=0.3", headers=auth(m_token))
     assert r.json() == []
+
+
+def test_both_peers_no_latin_letter_names_can_each_ask(client):
+    # I2: two names with no Latin letter (both would naively compute prefix
+    # 'P') must not collide on the questions table's primary key -- each peer
+    # must be able to ask a question and get a distinct question_id.
+    created = client.post("/v1/pairings", json={"name": "田中", "role": "backend"}).json()
+    joined = client.post(
+        "/v1/pairings/join",
+        json={"code": created["code"], "name": "山田", "role": "frontend"},
+    ).json()
+    assert created["prefix"] != joined["prefix"]
+
+    r1 = client.post(
+        "/v1/messages",
+        headers=auth(created["peer_token"]),
+        json={"type": "question", "feature_id": "f", "text": "q1?", "client_msg_id": "q-d1"},
+    )
+    r2 = client.post(
+        "/v1/messages",
+        headers=auth(joined["peer_token"]),
+        json={"type": "question", "feature_id": "f", "text": "q2?", "client_msg_id": "q-m1"},
+    )
+    assert r1.status_code == 201 and r2.status_code == 201
+    assert r1.json()["question_id"] != r2.json()["question_id"]
+
+
+def test_invalid_last_event_id_is_400(client, d_token):
+    r = client.get("/v1/stream", headers={**auth(d_token), "last-event-id": "not-a-number"})
+    assert r.status_code == 400
+    assert r.json()["error"] == "invalid_last_event_id"
+
+
+def test_negative_limit_is_rejected(client, d_token):
+    r = client.get("/v1/messages?after_seq=0&limit=-1", headers=auth(d_token))
+    # Mapped by the app's RequestValidationError handler to the same
+    # {"error": "schema_invalid"} 400 shape as other malformed-input cases.
+    assert r.status_code == 400
+    assert r.json()["error"] == "schema_invalid"
+
+
+def test_reject_after_accept_is_rejected_with_409(client, d_token, m_token):
+    sent = client.post(
+        "/v1/messages", headers=auth(d_token), json={**handoff_body, "client_msg_id": "acc-then-rej"}
+    ).json()
+    accept = client.post(
+        f"/v1/messages/{sent['msg_id']}/status", headers=auth(m_token), json={"status": "accepted"}
+    )
+    assert accept.status_code == 204
+    reject = client.post(
+        f"/v1/messages/{sent['msg_id']}/status",
+        headers=auth(m_token),
+        json={"status": "rejected", "reason": "too late"},
+    )
+    assert reject.status_code == 409
+
+
+def test_double_reject_is_409(client, d_token, m_token):
+    sent = client.post(
+        "/v1/messages", headers=auth(d_token), json={**handoff_body, "client_msg_id": "double-rej"}
+    ).json()
+    first = client.post(
+        f"/v1/messages/{sent['msg_id']}/status",
+        headers=auth(m_token),
+        json={"status": "rejected", "reason": "busy"},
+    )
+    assert first.status_code == 204
+    second = client.post(
+        f"/v1/messages/{sent['msg_id']}/status",
+        headers=auth(m_token),
+        json={"status": "rejected", "reason": "busy again"},
+    )
+    assert second.status_code == 409
+
+
+def test_rate_limiter_does_not_charge_idempotent_retry(client, d_token, m_token):
+    # rate_per_hour=20 in the `client` fixture; send the same client_msg_id
+    # 25 times (over budget if each counted) and confirm it never 429s because
+    # retries of an already-landed send are refunded, not charged.
+    for _ in range(25):
+        r = client.post(
+            "/v1/messages", headers=auth(d_token), json={**handoff_body, "client_msg_id": "retry-same"}
+        )
+        assert r.status_code == 201
+
+    # A genuinely new send still only has the one real hit counted against it.
+    r = client.post(
+        "/v1/messages", headers=auth(d_token), json={**handoff_body, "client_msg_id": "retry-new-1"}
+    )
+    assert r.status_code == 201
+
+
+def test_rate_limiter_does_not_charge_failed_send(client, d_token):
+    # A pairing with no partner yet always fails with not_paired (409); 25 of
+    # those must not burn the 20/hour budget since none is a genuinely new,
+    # successful send.
+    solo = client.post("/v1/pairings", json={"name": "Solo", "role": "other"}).json()
+    for i in range(25):
+        r = client.post(
+            "/v1/messages",
+            headers=auth(solo["peer_token"]),
+            json={**handoff_body, "client_msg_id": f"solo-{i}"},
+        )
+        assert r.status_code == 409

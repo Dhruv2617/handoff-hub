@@ -1,8 +1,9 @@
 import asyncio
+import json
 from contextlib import asynccontextmanager
 from typing import Literal
 
-from fastapi import Depends, FastAPI, HTTPException, Request, Response
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ValidationError
@@ -18,6 +19,7 @@ from hh_relay.stream import (
     event_for,
     is_online,
     notify,
+    notify_joined,
     notify_unpaired,
     open_stream,
 )
@@ -119,13 +121,19 @@ def create_app(store: Store, rate_per_hour: int) -> FastAPI:
     @app.post("/v1/pairings/join")
     async def join_pairing_route(body: _PairingJoinBody):
         try:
-            return store.join_pairing(body.code, body.name, body.role)
+            result = store.join_pairing(body.code, body.name, body.role)
         except StoreError as e:
             if e.code == "code_not_found":
                 raise HTTPException(status_code=404, detail={"error": e.code})
             if e.code == "code_expired_or_used":
                 raise HTTPException(status_code=410, detail={"error": e.code})
             raise
+        # Wake the creator's blocked SSE/long-poll stream: their pairing just
+        # went from 'pending' (no partner) to 'active', so a stream parked in
+        # the live loop below can re-check and discover the new partner on its
+        # next iteration rather than sitting until an unrelated event fires.
+        notify_joined(result["partner"]["id"])
+        return result
 
     @app.get("/v1/me")
     async def get_me_route(peer=Depends(auth)):
@@ -151,19 +159,27 @@ def create_app(store: Store, rate_per_hour: int) -> FastAPI:
                 status_code=429, detail={"error": "rate_limited", "retry_after": retry_after}
             )
 
+        # From here on, any early return/raise must refund the hit() above
+        # unless the send is a genuinely new, successful one: idempotent
+        # retries and failed (4xx/409) sends must not consume rate-limit
+        # budget.
         try:
             raw_body = await request.json()
         except Exception:
+            rate_limiter.refund(peer["id"])
             raise HTTPException(status_code=400, detail={"error": "schema_invalid"})
         if not isinstance(raw_body, dict):
+            rate_limiter.refund(peer["id"])
             raise HTTPException(status_code=400, detail={"error": "schema_invalid"})
 
         text = raw_body.get("text")
         if isinstance(text, str):
             if len(text) > MAX_TEXT_LENGTH:
+                rate_limiter.refund(peer["id"])
                 raise HTTPException(status_code=413, detail={"error": "text_too_long"})
             found = find_secrets(text)
             if found:
+                rate_limiter.refund(peer["id"])
                 raise HTTPException(
                     status_code=422, detail={"error": "secret_detected", "patterns": found}
                 )
@@ -171,18 +187,27 @@ def create_app(store: Store, rate_per_hour: int) -> FastAPI:
         try:
             send_input = SendInput(**raw_body)
         except (ValidationError, TypeError):
+            rate_limiter.refund(peer["id"])
             raise HTTPException(status_code=400, detail={"error": "schema_invalid"})
+
+        if store.peek_duplicate(peer["id"], send_input.client_msg_id) is not None:
+            # Idempotent retry of an already-landed send: don't charge it
+            # against the budget again.
+            rate_limiter.refund(peer["id"])
 
         try:
             message = store.send(peer["id"], send_input)
         except StoreError as e:
+            rate_limiter.refund(peer["id"])
             raise HTTPException(status_code=_store_error_status(e.code), detail={"error": e.code})
 
         notify(message.to_peer, message)
         return message.model_dump()
 
     @app.get("/v1/messages")
-    async def list_messages_route(after_seq: int = 0, limit: int = 100, peer=Depends(auth)):
+    async def list_messages_route(
+        after_seq: int = 0, limit: int = Query(default=100, ge=1, le=1000), peer=Depends(auth)
+    ):
         return [m.model_dump() for m in store.list_for(peer["id"], after_seq, limit)]
 
     @app.get("/v1/messages/wait")
@@ -206,7 +231,10 @@ def create_app(store: Store, rate_per_hour: int) -> FastAPI:
 
     @app.post("/v1/messages/{msg_id}/status", status_code=204)
     async def set_status_route(msg_id: str, body: _StatusBody, peer=Depends(auth)):
-        result = store.set_status(peer["id"], msg_id, body.status, body.reason)
+        try:
+            result = store.set_status(peer["id"], msg_id, body.status, body.reason)
+        except StoreError as e:
+            raise HTTPException(status_code=_store_error_status(e.code), detail={"error": e.code})
         if result is None:
             raise HTTPException(status_code=404, detail={"error": "message_not_found"})
         if body.status == "rejected":
@@ -229,7 +257,13 @@ def create_app(store: Store, rate_per_hour: int) -> FastAPI:
     async def stream_route(request: Request, after_seq: int = 0, peer=Depends(auth)):
         peer_id = peer["id"]
         last_event_id = request.headers.get("last-event-id")
-        start_seq = int(last_event_id) if last_event_id is not None else after_seq
+        if last_event_id is not None:
+            try:
+                start_seq = int(last_event_id)
+            except ValueError:
+                raise HTTPException(status_code=400, detail={"error": "invalid_last_event_id"})
+        else:
+            start_seq = after_seq
 
         async def event_generator():
             # Subscribe before reading the replay: once open_stream/event_for are
@@ -244,6 +278,17 @@ def create_app(store: Store, rate_per_hour: int) -> FastAPI:
                     last_seq = m.seq
                     yield {"event": "message", "id": str(m.seq), "data": m.model_dump_json()}
 
+                # I6: the pairing creator's own stream has no partner at open
+                # (the pairing is still 'pending'). Once a join fills it in
+                # (notify_joined wakes this loop for that), tell the creator's
+                # session about its new partner via a dedicated SSE event --
+                # otherwise the creator's local SessionState.partner would
+                # never get populated (session-start/poll-wake/push text all
+                # read it). A peer that is already paired when it connects
+                # (the joiner, or a creator reconnecting later) already knows
+                # its partner, so this never fires for them.
+                partner_known = store.partner_of(peer_id) is not None
+
                 # Live loop: every iteration re-derives from the store (never
                 # trusts a stale wake signal) before deciding whether to wait,
                 # so a notify() that lands anywhere between two iterations --
@@ -253,9 +298,25 @@ def create_app(store: Store, rate_per_hour: int) -> FastAPI:
                 # happen back to back with no `await` in between the query and
                 # the wait, so nothing can slip through that gap either.
                 while True:
-                    if store.partner_of(peer_id) is None:
+                    # Only a genuinely 'closed' pairing (via /unpair or an
+                    # equivalent explicit close) is reported as 'unpaired'. A
+                    # 'pending' pairing -- created but not yet joined -- has no
+                    # partner either, but is not unpaired: the stream must
+                    # simply keep waiting for a partner to join (notify_joined
+                    # wakes it when that happens) or for the pairing to close.
+                    status = store.pairing_status_for_peer(peer_id)
+                    if status == "closed" or status is None:
                         yield {"event": "unpaired", "data": ""}
                         return
+                    if not partner_known:
+                        partner = store.partner_of(peer_id)
+                        if partner is not None:
+                            partner_known = True
+                            yield {
+                                "event": "paired",
+                                "id": str(last_seq),
+                                "data": json.dumps(_peer_public(partner)),
+                            }
                     ev = event_for(peer_id)
                     pending = store.list_for(peer_id, last_seq)
                     if pending:

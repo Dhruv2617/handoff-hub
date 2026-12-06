@@ -48,3 +48,12 @@ class RateLimiter:
             return False, retry_after
         hits.append(now)
         return True, None
+
+    def refund(self, peer_id: str) -> None:
+        """Undo the most recent hit() for peer_id. Used when a hit was counted
+        against the budget but the request it was guarding turned out not to
+        be a genuinely new, successful send (idempotent retry or a rejected/
+        failed send) -- those should not consume rate-limit budget."""
+        hits = self._hits.get(peer_id)
+        if hits:
+            hits.pop()

@@ -133,6 +133,19 @@ class Store:
             (peer_id,),
         ).fetchone()
 
+    def pairing_status_for_peer(self, peer_id: str) -> str | None:
+        """The pairing's status ('pending'/'active'/'closed') for peer_id's own
+        pairing, or None if peer_id is unknown. Distinct from partner_of: a
+        'pending' pairing has no partner yet but is not closed/unpaired --
+        callers must not conflate "no partner" with "closed"."""
+        row = self.db.execute(
+            "SELECT pa.status AS status FROM peers me"
+            " JOIN pairings pa ON pa.id = me.pairing_id"
+            " WHERE me.id = ?",
+            (peer_id,),
+        ).fetchone()
+        return row["status"] if row is not None else None
+
     def unpair(self, peer_id: str) -> None:
         with self.db:
             self.db.execute(
@@ -151,7 +164,27 @@ class Store:
         ).fetchone()
         return row["m"] + 1
 
+    def peek_duplicate(self, from_peer: str, client_msg_id: str) -> Message | None:
+        """Return the already-stored message for (from_peer, client_msg_id), if
+        any, without inserting anything. Used by callers (the rate limiter in
+        particular) that need to know *before* calling send() whether this
+        call is a genuinely new send or an idempotent retry."""
+        row = self.db.execute(
+            "SELECT * FROM messages WHERE from_peer = ? AND client_msg_id = ?",
+            (from_peer, client_msg_id),
+        ).fetchone()
+        return _row_to_message(row) if row is not None else None
+
     def send(self, from_peer: str, input: SendInput) -> Message:
+        try:
+            return self._send(from_peer, input)
+        except sqlite3.IntegrityError:
+            # A genuine constraint violation that slipped past our own checks
+            # (e.g. a question_id/prefix collision -- see ids.prefix_for) must
+            # become a clean 409, never an unhandled 500.
+            raise StoreError("conflict")
+
+    def _send(self, from_peer: str, input: SendInput) -> Message:
         with self.db:
             me = self.db.execute(
                 "SELECT me.*, pa.status AS pairing_status FROM peers me"
@@ -291,6 +324,12 @@ class Store:
             ).fetchone()
             if row is None:
                 return None
+            if row["status"] != "delivered":
+                # Terminal once accepted or rejected: a reject after an accept
+                # (or vice versa) and a double reject/accept must not silently
+                # send another 'rejected' message or overwrite an
+                # already-answered question's status.
+                raise StoreError("already_set")
             self.db.execute(
                 "UPDATE messages SET status = ?, reason = ? WHERE msg_id = ?",
                 (status, reason, msg_id),

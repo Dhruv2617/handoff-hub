@@ -44,6 +44,14 @@ def notify_unpaired(peer_id: str) -> None:
     _wake(peer_id)
 
 
+def notify_joined(peer_id: str) -> None:
+    """Wake peer_id's long-poll/SSE waiters: a partner just joined their
+    (previously partner-less, 'pending') pairing. This lets a stream that is
+    blocked in its live loop re-check and discover the new partner on its next
+    iteration, instead of waiting for an unrelated message/heartbeat."""
+    _wake(peer_id)
+
+
 def open_stream(peer_id: str) -> None:
     _open_streams[peer_id] += 1
 

@@ -22,13 +22,22 @@ def new_pair_code(rand: Callable[[], float] | None = None) -> str:
 
 
 def prefix_for(name: str, partner_prefix: str | None = None) -> str:
-    """First letter of name, uppercased; two letters if it clashes with partner's prefix; 'P' if no letter."""
+    """First letter of name, uppercased; disambiguated against partner's prefix
+    if it collides, two letters if available, else a digit appended.
+    'P' (or 'P2' on collision) if the name has no Latin letter at all -- this
+    also covers two names that are both letter-less (e.g. both CJK), which
+    would otherwise both compute 'P' and collide on the questions table's
+    primary key.
+    """
     letters = re.findall(r"[A-Za-z]", name)
-    if not letters:
-        return "P"
-    if partner_prefix is not None and partner_prefix.upper() == letters[0].upper() and len(letters) >= 2:
-        return "".join(letters[:2]).upper()
-    return letters[0].upper()
+    candidate = letters[0].upper() if letters else "P"
+    if partner_prefix is None or partner_prefix.upper() != candidate:
+        return candidate
+    if len(letters) >= 2:
+        two_letter = "".join(letters[:2]).upper()
+        if two_letter.upper() != partner_prefix.upper():
+            return two_letter
+    return f"{candidate}2"
 
 
 def question_id(prefix: str, n: int) -> str:
