@@ -1,0 +1,96 @@
+#!/usr/bin/env node
+"use strict";
+var __create = Object.create;
+var __defProp = Object.defineProperty;
+var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
+var __getOwnPropNames = Object.getOwnPropertyNames;
+var __getProtoOf = Object.getPrototypeOf;
+var __hasOwnProp = Object.prototype.hasOwnProperty;
+var __copyProps = (to, from, except, desc) => {
+  if (from && typeof from === "object" || typeof from === "function") {
+    for (let key of __getOwnPropNames(from))
+      if (!__hasOwnProp.call(to, key) && key !== except)
+        __defProp(to, key, { get: () => from[key], enumerable: !(desc = __getOwnPropDesc(from, key)) || desc.enumerable });
+  }
+  return to;
+};
+var __toESM = (mod, isNodeMode, target) => (target = mod != null ? __create(__getProtoOf(mod)) : {}, __copyProps(
+  // If the importer is in node compatibility mode or this is not an ESM
+  // file that has been converted to a CommonJS file using a Babel-
+  // compatible transform (i.e. "__esModule" has not been set), then set
+  // "default" to the CommonJS "module.exports" for node compatibility.
+  isNodeMode || !mod || !mod.__esModule ? __defProp(target, "default", { value: mod, enumerable: true }) : target,
+  mod
+));
+
+// src/state.ts
+var import_node_crypto = require("node:crypto");
+var import_node_fs = require("node:fs");
+var import_node_os = __toESM(require("node:os"), 1);
+var import_node_path = __toESM(require("node:path"), 1);
+function homeDir() {
+  return process.env.HANDOFF_HUB_HOME ?? import_node_path.default.join(import_node_os.default.homedir(), ".handoff-hub");
+}
+function sessionsDir() {
+  return import_node_path.default.join(homeDir(), "sessions");
+}
+function stateFile(cwd) {
+  const hash = (0, import_node_crypto.createHash)("sha256").update(cwd).digest("hex").slice(0, 16);
+  return import_node_path.default.join(sessionsDir(), `${hash}.json`);
+}
+function loadState(cwd) {
+  const file = stateFile(cwd);
+  if (!(0, import_node_fs.existsSync)(file)) {
+    return null;
+  }
+  const raw = (0, import_node_fs.readFileSync)(file, "utf8");
+  return JSON.parse(raw);
+}
+
+// plugin/hooks/manual-gate.ts
+function readStdin() {
+  return new Promise((resolve) => {
+    let data = "";
+    process.stdin.setEncoding("utf8");
+    process.stdin.on("data", (chunk) => {
+      data += chunk;
+    });
+    process.stdin.on("end", () => resolve(data));
+    process.stdin.on("error", () => resolve(data));
+  });
+}
+function emit(decision, reason) {
+  process.stdout.write(
+    JSON.stringify({
+      hookSpecificOutput: {
+        hookEventName: "PreToolUse",
+        permissionDecision: decision,
+        permissionDecisionReason: reason
+      }
+    })
+  );
+}
+async function main() {
+  const raw = await readStdin();
+  const input = JSON.parse(raw);
+  const cwd = input.cwd;
+  const msgId = input.tool_input?.msg_id;
+  const state = cwd ? loadState(cwd) : null;
+  const pendingMsg = state && msgId ? state.pending[msgId] : void 0;
+  const type = pendingMsg?.type ?? "message";
+  const questionId = pendingMsg?.question_id ?? msgId ?? "unknown";
+  const name = state?.partner?.name ?? "your partner";
+  if (!state) {
+    emit("ask", `Handoff Hub state not found for this cwd; confirm manually before accepting ${type} ${questionId}.`);
+    return;
+  }
+  if (state.mode === "auto") {
+    emit("allow", `Auto mode: accepting ${type} ${questionId} from ${name}.`);
+    return;
+  }
+  emit("ask", `Accept ${type} ${questionId} from ${name}?`);
+}
+main().then(() => process.exit(0)).catch(() => {
+  emit("ask", "Handoff Hub gate hit an error; confirm manually.");
+  process.exit(0);
+});

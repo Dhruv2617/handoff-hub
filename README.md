@@ -20,8 +20,8 @@ Follow these steps in order.
 2. **Install dependencies.**
 
    ```bash
-   cd backend && uv sync
-   cd frontend && npm install
+   (cd backend && uv sync)
+   (cd frontend && npm install)
    ```
 
 3. **Run the relay.**
@@ -34,8 +34,17 @@ Follow these steps in order.
    options, deploy notes and the Docker image, see
    [`backend/README.md`](backend/README.md).
 
-4. **Install the plugin.** Inside Claude Code, run these two commands. Replace
-   `<repo-url>` with the git URL of this repository.
+4. **Build the plugin bundle, then install the plugin.** `/plugin install`
+   copies only `frontend/plugin/` -- it never reaches `frontend/src/` or
+   `frontend/node_modules/`. Build the self-contained bundle first (see
+   "Plugin bundling" in [`frontend/README.md`](frontend/README.md) for why):
+
+   ```bash
+   (cd frontend && npm run build:plugin)
+   ```
+
+   Then, inside Claude Code, run these two commands. Replace `<repo-url>`
+   with the git URL of this repository.
 
    ```
    /plugin marketplace add <repo-url>

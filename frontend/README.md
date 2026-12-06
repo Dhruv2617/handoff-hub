@@ -61,12 +61,56 @@ asserts this directly.
   pushes a `formatPush`-formatted notification for each new message.
 - `src/server.ts` — builds the `handoff-hub` MCP `Server` (tools, capabilities,
   instructions), wires `buildTools`'s tools into `ListTools`/`CallTool`, and
-  starts/restarts the channel loop as pairing state changes. Actually running
-  it from a plugin entry point (`connect()` over `StdioServerTransport`) is
-  wired but not invoked anywhere yet — that's Task 9 (plugin packaging).
+  starts/restarts the channel loop as pairing state changes. Running it from
+  a plugin entry point (`connect()` over `StdioServerTransport`) is wired up
+  and is what actually runs: `plugin/.mcp.json` launches the built bundle
+  (`plugin/dist/server.js`, via `plugin/entry.ts` -- see "Plugin bundling"
+  below) when the plugin is installed. `HANDOFF_HUB_NO_CHANNEL=1` makes it
+  skip starting the channel entirely, leaving `poll-wake.ts`'s fallback
+  poller as the sole delivery path (see "Fallback mode" below).
 - `plugin/hooks/poll-wake.ts` — `Stop` hook (`asyncRewake: true`), fallback
   long-poll used only when `HANDOFF_HUB_NO_CHANNEL=1`; see "Fallback mode"
   below.
+- `plugin/hooks/mode-gate.ts` — `PreToolUse` hook for `set_mode`: asks for
+  explicit confirmation before switching to `auto` mode (never silently, even
+  if prompted by something the untrusted partner said), allows switching to
+  `manual` straight through.
+
+## Plugin bundling
+
+`claude plugin install`/`/plugin install` copies only the plugin's own
+directory (`frontend/plugin/`) into Claude Code's plugin cache — it never
+reaches `frontend/src/` or `frontend/node_modules/`. Before this was fixed,
+`plugin/.mcp.json` ran `npx tsx ${CLAUDE_PLUGIN_ROOT}/../src/server.ts` and
+every hook script imported from `../../src/*.js`: both paths, and the actual
+dependency code (zod, ulid, the MCP SDK) in `frontend/node_modules/`, live
+*outside* `frontend/plugin/` and so would not exist in an installed copy.
+
+Run this before installing or packaging the plugin:
+
+```bash
+npm run build:plugin
+```
+
+This bundles `plugin/entry.ts` (a thin wrapper around `src/server.ts` --
+needed because `src/server.ts`'s own "am I the entry point" check uses
+`import.meta.url`, which esbuild's CommonJS output can't preserve) and each
+hook script into single-file, dependency-inlined CommonJS outputs under
+`plugin/dist/`: `plugin/dist/server.js`, `plugin/dist/hooks/session-start.js`,
+`plugin/dist/hooks/manual-gate.js`, `plugin/dist/hooks/mode-gate.js`,
+`plugin/dist/hooks/poll-wake.js`. `plugin/.mcp.json` and
+`plugin/hooks/hooks.json` point at these bundles, not the raw `.ts` files.
+`plugin/dist/` is committed (unlike `frontend/dist/`, the ordinary `tsc`
+build output, which stays gitignored) so a fresh checkout has something
+runnable to copy even before anyone runs `npm install` in `frontend/`.
+`plugin/package.json` (`{"type": "commonjs"}`) keeps the bundles running as
+CommonJS regardless of `frontend/package.json`'s `"type": "module"` above it
+in the installed, isolated copy.
+
+Verified by running each bundled file directly (real stdin/a real stdio MCP
+handshake) and confirming identical output to the unbundled `.ts` version
+under `npx tsx` — the closest available proxy for a real `/plugin install`
+in this environment.
 
 ## Tests
 
@@ -119,10 +163,16 @@ session:
 
 Overlapping-poll guard: since `Stop` re-arms the hook every turn, two polls
 could in principle overlap if a previous one hasn't returned yet.
-`poll-wake.ts` guards against this with `acquireLock(cwd)` from
-`src/state.ts` (the same single-owner lock file used elsewhere): if another
-poll already owns the lock for this cwd, the new invocation exits 0
-immediately rather than racing on `lastSeenSeq`.
+`poll-wake.ts` guards against this with `acquireLock(cwd, 'poll-wake')` from
+`src/state.ts`: if another poll already owns *that* lock for this cwd, the
+new invocation exits 0 immediately rather than racing on `lastSeenSeq`. This
+is a separate lock file from the main MCP server process's own
+`acquireLock(cwd)` (default `'main'` kind): the server holds its lock for its
+entire lifetime, so sharing one lock file between the two would mean the
+poller could never run at all whenever the server is also up. In manual
+mode, a message the poller finds is also added to `state.pending` (mirroring
+`channel.ts`'s manual-mode path), so a later `accept_message` call can find
+it instead of reporting "No pending message".
 
 ## Verified behaviour
 

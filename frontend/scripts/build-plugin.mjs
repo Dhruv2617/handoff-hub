@@ -1,0 +1,58 @@
+#!/usr/bin/env node
+// C2: Claude Code's `/plugin install` copies only the plugin's own directory
+// (frontend/plugin/) into its plugin cache. Before this script existed,
+// .mcp.json ran `npx tsx ${CLAUDE_PLUGIN_ROOT}/../src/server.ts` and every
+// hook script imported from `../../src/*.js` -- both reaching *outside*
+// frontend/plugin/, and frontend/src's dependencies (zod, ulid, the MCP SDK)
+// live in frontend/node_modules, also outside frontend/plugin/. None of that
+// would exist in an installed copy.
+//
+// This bundles the MCP server entry point and each hook script into
+// single-file (all dependencies inlined) CommonJS outputs under
+// frontend/plugin/dist/, so the installed plugin directory is fully
+// self-contained: nothing it runs needs to resolve a path or an import
+// outside frontend/plugin/.
+//
+// Output format is deliberately CommonJS (not ESM): once installed, the
+// plugin directory is isolated from frontend/package.json's "type": "module"
+// -- there is no package.json of its own declaring a module type -- so a
+// bare `node foo.js` must work under Node's CommonJS default regardless of
+// what ends up alongside it.
+import { build } from 'esbuild';
+import { fileURLToPath } from 'node:url';
+import path from 'node:path';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const root = path.join(here, '..');
+
+const entries = [
+  { in: path.join(root, 'plugin/entry.ts'), out: path.join(root, 'plugin/dist/server.js') },
+  {
+    in: path.join(root, 'plugin/hooks/session-start.ts'),
+    out: path.join(root, 'plugin/dist/hooks/session-start.js'),
+  },
+  {
+    in: path.join(root, 'plugin/hooks/manual-gate.ts'),
+    out: path.join(root, 'plugin/dist/hooks/manual-gate.js'),
+  },
+  {
+    in: path.join(root, 'plugin/hooks/mode-gate.ts'),
+    out: path.join(root, 'plugin/dist/hooks/mode-gate.js'),
+  },
+  { in: path.join(root, 'plugin/hooks/poll-wake.ts'), out: path.join(root, 'plugin/dist/hooks/poll-wake.js') },
+];
+
+for (const entry of entries) {
+  await build({
+    entryPoints: [entry.in],
+    outfile: entry.out,
+    bundle: true,
+    platform: 'node',
+    format: 'cjs',
+    target: 'node18',
+    sourcemap: false,
+    logLevel: 'info',
+  });
+}
+
+console.log(`Built ${entries.length} plugin bundle(s) under frontend/plugin/dist/.`);

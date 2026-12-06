@@ -1,2 +1,6 @@
 node_modules/
-dist/
+# Only the tsc build output at the frontend root, not plugin/dist/: that one
+# is the bundled, installable plugin (see scripts/build-plugin.mjs) and must
+# be committed so `/plugin install` -- which copies only frontend/plugin/ --
+# has something runnable to copy.
+/dist/

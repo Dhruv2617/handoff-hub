@@ -5,7 +5,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "npx tsx \"${CLAUDE_PLUGIN_ROOT}/hooks/session-start.ts\""
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/dist/hooks/session-start.js\""
           }
         ]
       }
@@ -16,7 +16,16 @@
         "hooks": [
           {
             "type": "command",
-            "command": "npx tsx \"${CLAUDE_PLUGIN_ROOT}/hooks/manual-gate.ts\""
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/dist/hooks/manual-gate.js\""
+          }
+        ]
+      },
+      {
+        "matcher": "mcp__.*handoff-hub.*__set_mode",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/dist/hooks/mode-gate.js\""
           }
         ]
       }
@@ -26,7 +35,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "npx tsx \"${CLAUDE_PLUGIN_ROOT}/hooks/poll-wake.ts\"",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/dist/hooks/poll-wake.js\"",
             "asyncRewake": true,
             "timeout": 630
           }
