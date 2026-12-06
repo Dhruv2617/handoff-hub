@@ -78,6 +78,11 @@ feature (the spec explicitly scopes out a dashboard) -- just a stdlib-only
 Python script that reads `backend/relay.db` directly. No auth needed; tokens
 in that table are already hashed.
 
+The shared deployment runs it too, alongside the relay, reading the same
+`/data/relay.db`: **https://handoff-hub-relay.fly.dev:8788**.
+
+To run it locally instead:
+
 ```bash
 make ui
 ```

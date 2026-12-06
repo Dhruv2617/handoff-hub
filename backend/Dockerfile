@@ -4,19 +4,25 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     UV_LINK_MODE=copy \
     UV_COMPILE_BYTECODE=1 \
-    HH_DB_PATH=/data/relay.db
+    HH_DB_PATH=/data/relay.db \
+    HH_VIEW_PORT=8788
 
 RUN pip install --no-cache-dir uv
 
 WORKDIR /app
 
-# Copy only what the build needs (no .venv, tests or caches).
-COPY pyproject.toml uv.lock ./
-COPY src ./src
+# Build context is the repo root (see `fly deploy --dockerfile`/-c usage in
+# fly.toml's comment below) so this can also copy frontend/, the viewer.
+COPY backend/pyproject.toml backend/uv.lock ./
+COPY backend/src ./src
+COPY backend/entrypoint.sh ./
+COPY frontend /app/frontend
 
 RUN uv sync --frozen --no-dev \
-    && mkdir -p /data
+    && mkdir -p /data \
+    && chmod +x entrypoint.sh
 
 EXPOSE 8787
+EXPOSE 8788
 
-CMD ["uv", "run", "handoff-hub-relay"]
+CMD ["./entrypoint.sh"]

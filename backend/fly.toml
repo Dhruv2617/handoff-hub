@@ -6,6 +6,10 @@
 app = 'handoff-hub-relay'
 primary_region = 'sin'
 
+# Build context is the repo root, not this directory (Dockerfile copies
+# ../frontend too, for the bundled viewer): deploy with
+# `fly deploy --config backend/fly.toml --dockerfile backend/Dockerfile`
+# run from the repo root.
 [build]
 [http_service]
   internal_port = 8787
@@ -14,6 +18,20 @@ primary_region = 'sin'
   auto_start_machines = true
   min_machines_running = 1
   processes = ['app']
+
+# Viewer, on its own external port (no free port 443/80 left -- those
+# belong to http_service above): https://handoff-hub-relay.fly.dev:8788
+[[services]]
+  internal_port = 8788
+  protocol = 'tcp'
+  auto_stop_machines = 'suspend'
+  auto_start_machines = true
+  min_machines_running = 1
+  processes = ['app']
+
+  [[services.ports]]
+    port = 8788
+    handlers = ['tls', 'http']
 
 [mounts]
   source = 'hh_data'
