@@ -185,6 +185,12 @@ var RelayClient = class {
   async setMode(mode) {
     await this.request("PUT", "/v1/me/mode", { body: { mode } });
   }
+  async setDelivery(delivery) {
+    try {
+      await this.request("PUT", "/v1/me/delivery", { body: { delivery } });
+    } catch {
+    }
+  }
   async send(input) {
     return this.request("POST", "/v1/messages", { body: input });
   }
@@ -350,9 +356,6 @@ function readStdin() {
   });
 }
 async function main() {
-  if (process.env.HANDOFF_HUB_NO_CHANNEL !== "1") {
-    return;
-  }
   const raw = await readStdin();
   const input = JSON.parse(raw);
   const cwd = input.cwd;
@@ -361,6 +364,11 @@ async function main() {
   }
   const state = loadState(cwd);
   if (!state || !state.partner) {
+    return;
+  }
+  const forceFallback = process.env.HANDOFF_HUB_NO_CHANNEL === "1";
+  const autoFallback = state.channelSupported === false;
+  if (!forceFallback && !autoFallback) {
     return;
   }
   const lock = acquireLock(cwd, "poll-wake");

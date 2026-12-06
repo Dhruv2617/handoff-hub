@@ -280,12 +280,39 @@ describe('poll-wake.ts', () => {
     }
   });
 
-  test('is a no-op (exit 0, no request) when HANDOFF_HUB_NO_CHANNEL is unset', async () => {
+  test('is a no-op (exit 0, no request) when HANDOFF_HUB_NO_CHANNEL is unset and channelSupported is unknown', async () => {
     const cwd = newCwd();
     saveState(cwd, baseState({ relayUrl: 'http://127.0.0.1:1', lastSeenSeq: 0 }));
     const result = await runHookExpectCode('poll-wake.ts', { cwd }, { HANDOFF_HUB_NO_CHANNEL: undefined });
     expect(result.status).toBe(0);
     expect(result.stderr).toBe('');
+  });
+
+  test('is a no-op when channelSupported is true (auto-detected: main server handles delivery)', async () => {
+    const cwd = newCwd();
+    saveState(cwd, baseState({ relayUrl: 'http://127.0.0.1:1', lastSeenSeq: 0, channelSupported: true }));
+    const result = await runHookExpectCode('poll-wake.ts', { cwd }, { HANDOFF_HUB_NO_CHANNEL: undefined });
+    expect(result.status).toBe(0);
+    expect(result.stderr).toBe('');
+  });
+
+  test('runs the fallback poll when channelSupported is auto-detected false, with no env var set', async () => {
+    const relay = await startFakeRelay(() => [
+      baseMessage({ msg_id: 'M-WAKE-AUTO', type: 'handoff', text: 'auto fallback works', seq: 1 }),
+    ]);
+    try {
+      const cwd = newCwd();
+      saveState(cwd, baseState({ relayUrl: relay.url, lastSeenSeq: 0, channelSupported: false }));
+      const result = await runHookExpectCode(
+        'poll-wake.ts',
+        { cwd },
+        { HANDOFF_HUB_NO_CHANNEL: undefined, HANDOFF_HUB_POLL_TIMEOUT_SECONDS: '1' }
+      );
+      expect(result.status).toBe(2);
+      expect(result.stderr).toContain('auto fallback works');
+    } finally {
+      relay.close();
+    }
   });
 
   test('I7c: in manual mode, adds the found message to state.pending so a later accept_message can find it', async () => {

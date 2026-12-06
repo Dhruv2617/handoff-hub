@@ -43,6 +43,10 @@ class _ModeBody(BaseModel):
     mode: Mode
 
 
+class _DeliveryBody(BaseModel):
+    delivery: Literal["channel", "poll"]
+
+
 class _StatusBody(BaseModel):
     status: Literal["accepted", "rejected"]
     reason: str | None = None
@@ -55,6 +59,7 @@ def _peer_public(row) -> dict:
         "role": row["role"],
         "prefix": row["prefix"],
         "mode": row["mode"],
+        "delivery": row["delivery"],
     }
 
 
@@ -148,6 +153,16 @@ def create_app(store: Store, rate_per_hour: int) -> FastAPI:
     async def set_mode_route(body: _ModeBody, peer=Depends(auth)):
         with store.db:
             store.db.execute("UPDATE peers SET mode = ? WHERE id = ?", (body.mode, peer["id"]))
+        return Response(status_code=204)
+
+    @app.put("/v1/me/delivery", status_code=204)
+    async def set_delivery_route(body: _DeliveryBody, peer=Depends(auth)):
+        # Self-reported by the connector once it knows which path it's using
+        # (MCP channel push vs. the Stop-hook poll fallback) -- purely
+        # informational, shown on the viewer so a human can see which mode
+        # a peer ended up in.
+        with store.db:
+            store.db.execute("UPDATE peers SET delivery = ? WHERE id = ?", (body.delivery, peer["id"]))
         return Response(status_code=204)
 
     @app.post("/v1/messages", status_code=201)

@@ -101,8 +101,9 @@
   .badge-active, .badge-answered, .badge-done, .badge-delivered { background: rgba(63,185,80,0.15); color: var(--ok); }
   .badge-pending, .badge-open { background: rgba(210,153,34,0.15); color: var(--warn); }
   .badge-closed, .badge-rejected { background: rgba(139,148,158,0.15); color: var(--muted); }
-  .badge-auto { background: rgba(88,166,255,0.15); color: var(--accent); }
-  .badge-manual { background: rgba(139,148,158,0.15); color: var(--muted); }
+  .badge-auto, .badge-channel { background: rgba(88,166,255,0.15); color: var(--accent); }
+  .badge-manual, .badge-poll { background: rgba(139,148,158,0.15); color: var(--muted); }
+  .badge-unknown { background: rgba(139,148,158,0.08); color: var(--muted); }
 
   .empty {
     padding: 28px;
@@ -178,7 +179,7 @@ function ts(v) {
 const RENDER = {
   id: shortId, pairing_id: shortId, from_peer: shortId, to_peer: shortId,
   asked_by: shortId, answer_msg_id: shortId, msg_id: shortId,
-  status: badge, mode: badge,
+  status: badge, mode: badge, delivery: badge,
   created_at: ts, last_seen: ts,
 };
 
@@ -221,8 +222,8 @@ async function refresh() {
       'No pairings yet -- run /pair in one session and /pair CODE in the other.'
     );
     document.getElementById('peers').innerHTML = table(
-      data.peers, ['name', 'role', 'prefix', 'mode', 'last_seen'],
-      ['Name', 'Role', 'Prefix', 'Mode', 'Last seen'],
+      data.peers, ['name', 'role', 'prefix', 'mode', 'delivery', 'last_seen'],
+      ['Name', 'Role', 'Prefix', 'Mode', 'Delivery', 'Last seen'],
       'No peers yet.'
     );
     document.getElementById('questions').innerHTML = table(

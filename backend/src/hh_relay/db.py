@@ -22,7 +22,8 @@ CREATE TABLE peers (
     prefix TEXT NOT NULL,
     token_hash TEXT NOT NULL,
     mode TEXT NOT NULL DEFAULT 'manual',
-    last_seen REAL
+    last_seen REAL,
+    delivery TEXT NOT NULL DEFAULT 'unknown'
 );
 
 CREATE TABLE messages (
@@ -75,4 +76,15 @@ def open_db(path: str) -> sqlite3.Connection:
     ).fetchone()
     if exists is None:
         conn.executescript(SCHEMA)
+    else:
+        _migrate(conn)
     return conn
+
+
+def _migrate(conn: sqlite3.Connection) -> None:
+    """Additive, idempotent migrations for a pre-existing db file (e.g. the
+    already-deployed Fly.io volume), which skips SCHEMA entirely above."""
+    columns = {row["name"] for row in conn.execute("PRAGMA table_info(peers)")}
+    if "delivery" not in columns:
+        with conn:
+            conn.execute("ALTER TABLE peers ADD COLUMN delivery TEXT NOT NULL DEFAULT 'unknown'")

@@ -122,9 +122,23 @@ npm test
 
 `plugin/hooks/poll-wake.ts` is a fallback long-poll hook for when the
 experimental MCP channel feature (Task 8, `claude/channel` notifications) is
-unavailable or not enabled in the installed Claude Code version. It is
-strictly opt-in: it no-ops (exits 0 immediately, no network call) unless the
-environment variable `HANDOFF_HUB_NO_CHANNEL=1` is set.
+unavailable or not enabled in the installed Claude Code version.
+
+**Auto-detected, not manual.** `server.ts` learns whether the connected
+client supports channel pushes from its MCP `initialized` capabilities
+(`oninitialized` -> `getClientCapabilities().experimental['claude/channel']`),
+and persists the verdict as `channelSupported` in the session state file.
+`poll-wake.ts` reads that same field: it runs only when `channelSupported
+=== false`, and no-ops otherwise. No environment variable needs setting for
+this to work on a personal (non-Team) account, or a Team org that hasn't
+turned channels on -- it falls back on its own.
+
+`HANDOFF_HUB_NO_CHANNEL=1` still exists as a manual override (forces the
+fallback regardless of the auto-detected verdict), mainly for testing.
+
+Either peer's current delivery mode (`channel` or `poll`) is self-reported
+to the relay (`PUT /v1/me/delivery`, best-effort, informational only) and
+shown in the viewer's peers table.
 
 **Step 1 spike finding.** Source: the official Claude Code hooks reference,
 <https://code.claude.com/docs/en/hooks>, as fetched by a research agent this

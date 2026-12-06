@@ -72,6 +72,17 @@ export function createServer(opts: { cwd?: string } = {}): HandoffHubServer {
     channel = null;
   }
 
+  // Set from `oninitialized` below, once the client's capabilities are known.
+  // `undefined` = not yet determined (e.g. tests that call tools directly,
+  // without ever completing an MCP handshake) -- treated as "assume
+  // supported" so existing direct-tool-call tests are unaffected.
+  let channelSupported: boolean | undefined;
+
+  function reportDelivery(usingChannel: boolean): void {
+    if (!state) return;
+    void client.setDelivery(usingChannel ? 'channel' : 'poll');
+  }
+
   // I5: the single cleanup path for "this session is no longer paired",
   // whether discovered via the channel's onUnpaired (relay says the partner
   // unpaired) or driven locally by the unpair tool itself. Both must stop the
@@ -93,12 +104,19 @@ export function createServer(opts: { cwd?: string } = {}): HandoffHubServer {
     if (!lock.owned || !state) {
       return;
     }
-    // HANDOFF_HUB_NO_CHANNEL=1 opts into the Stop-hook fallback poller
-    // (poll-wake.ts) as the sole delivery path: the main server must not also
-    // run the channel in that mode, or the two race over lastSeenSeq.
-    if (process.env.HANDOFF_HUB_NO_CHANNEL === '1') {
+    // HANDOFF_HUB_NO_CHANNEL=1 is a manual override (testing, or forcing the
+    // fallback) and always wins. Otherwise, auto-detected client capabilities
+    // decide: if the connected Claude Code did not declare support for
+    // `claude/channel` pushes, the Stop-hook fallback poller (poll-wake.ts)
+    // is the only delivery path -- the main server must not also run the
+    // channel in that case, or the two race over lastSeenSeq.
+    const forceFallback = process.env.HANDOFF_HUB_NO_CHANNEL === '1';
+    const autoFallback = channelSupported === false;
+    if (forceFallback || autoFallback) {
+      reportDelivery(false);
       return;
     }
+    reportDelivery(true);
     client.setToken(state.peerToken);
     channel = startChannel({
       client,
@@ -160,6 +178,20 @@ export function createServer(opts: { cwd?: string } = {}): HandoffHubServer {
     const text = await tool.handler(parsed);
     return { content: [{ type: 'text', text }] };
   });
+
+  // Capabilities are only known once the client's `initialize` request has
+  // arrived (after connect()), so detection happens here, not before. Tests
+  // that call tools directly without ever connecting a transport never fire
+  // this -- channelSupported stays undefined, restartChannel() then assumes
+  // supported, matching prior (pre-auto-detect) test behaviour.
+  server.oninitialized = () => {
+    const caps = server.getClientCapabilities();
+    channelSupported = Boolean((caps?.experimental as Record<string, unknown> | undefined)?.['claude/channel']);
+    if (state) {
+      save({ ...state, channelSupported });
+    }
+    restartChannel();
+  };
 
   if (lock.owned && state) {
     restartChannel();

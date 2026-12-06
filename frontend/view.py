@@ -24,7 +24,7 @@ def fetch_state() -> dict:
     conn.row_factory = sqlite3.Row
     try:
         pairings = [dict(r) for r in conn.execute("SELECT * FROM pairings ORDER BY created_at DESC")]
-        peers = [dict(r) for r in conn.execute("SELECT id, pairing_id, name, role, prefix, mode, last_seen FROM peers")]
+        peers = [dict(r) for r in conn.execute("SELECT id, pairing_id, name, role, prefix, mode, last_seen, delivery FROM peers")]
         names = {p["id"]: p["name"] for p in peers}
 
         messages = [

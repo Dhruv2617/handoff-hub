@@ -1,6 +1,11 @@
 #!/usr/bin/env node
 // Stop hook (asyncRewake: true): fallback long-poll used only when the MCP
-// channel (Task 8) is unavailable, gated by HANDOFF_HUB_NO_CHANNEL=1. Long-
+// channel (Task 8) is unavailable. This is now auto-detected: server.ts
+// records `channelSupported` in the persisted session state from the
+// client's declared capabilities at MCP `initialized`, and this hook reads
+// that same verdict -- no manual env var needed in the common case.
+// HANDOFF_HUB_NO_CHANNEL=1 remains as a manual override (forces fallback
+// regardless of the auto-detected verdict; useful for testing). Long-
 // polls /v1/messages/wait and, when messages are found, writes each
 // formatPush(...).content to stderr and exits 2 so Claude Code wakes the
 // session immediately with that content as a system reminder. On timeout
@@ -23,12 +28,6 @@ function readStdin(): Promise<string> {
 }
 
 async function main(): Promise<void> {
-  // Primary delivery path is the MCP channel (Task 8); this fallback only
-  // runs when explicitly opted into.
-  if (process.env.HANDOFF_HUB_NO_CHANNEL !== '1') {
-    return;
-  }
-
   const raw = await readStdin();
   const input = JSON.parse(raw) as { cwd?: string };
   const cwd = input.cwd;
@@ -38,6 +37,19 @@ async function main(): Promise<void> {
 
   const state = loadState(cwd);
   if (!state || !state.partner) {
+    return;
+  }
+
+  // Primary delivery path is the MCP channel (Task 8). Run this fallback
+  // only when it's known NOT to be available: the auto-detected verdict
+  // server.ts persisted (`channelSupported === false`), or the manual
+  // override. `channelSupported === undefined` (no MCP session has
+  // completed its handshake against this state yet) is treated as "channel
+  // may still be in use" -- skip, rather than risk racing the main server
+  // over lastSeenSeq.
+  const forceFallback = process.env.HANDOFF_HUB_NO_CHANNEL === '1';
+  const autoFallback = state.channelSupported === false;
+  if (!forceFallback && !autoFallback) {
     return;
   }
 

@@ -129,6 +129,16 @@ export class RelayClient {
     await this.request('PUT', '/v1/me/mode', { body: { mode } });
   }
 
+  async setDelivery(delivery: 'channel' | 'poll'): Promise<void> {
+    // Best-effort: a human watching the viewer benefits from this, but it
+    // must never block or fail pairing/delivery itself.
+    try {
+      await this.request('PUT', '/v1/me/delivery', { body: { delivery } });
+    } catch {
+      // Ignore: purely informational.
+    }
+  }
+
   async send(input: SendInput): Promise<Message> {
     return this.request('POST', '/v1/messages', { body: input });
   }

@@ -16,6 +16,14 @@ export type SessionState = {
   lastSeenSeq: number;
   pending: Record<string, Message>;
   waits: { ids: string[]; mode: 'all' | 'any' }[];
+  // Auto-detected once per MCP session, from the client's declared
+  // capabilities at `initialized` (server.ts's `oninitialized`): whether the
+  // connected Claude Code understands `notifications/claude/channel` pushes.
+  // Persisted here so poll-wake.ts -- a separate process spawned per Stop
+  // event -- can read the same verdict instead of requiring a human to set
+  // HANDOFF_HUB_NO_CHANNEL by hand. `undefined` means "not yet determined"
+  // (no MCP session has completed its handshake against this state yet).
+  channelSupported?: boolean;
 };
 
 export function homeDir(): string {

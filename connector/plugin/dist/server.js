@@ -20728,6 +20728,12 @@ var RelayClient = class {
   async setMode(mode) {
     await this.request("PUT", "/v1/me/mode", { body: { mode } });
   }
+  async setDelivery(delivery) {
+    try {
+      await this.request("PUT", "/v1/me/delivery", { body: { delivery } });
+    } catch {
+    }
+  }
   async send(input) {
     return this.request("POST", "/v1/messages", { body: input });
   }
@@ -21448,6 +21454,11 @@ function createServer(opts = {}) {
     channel?.stop();
     channel = null;
   }
+  let channelSupported;
+  function reportDelivery(usingChannel) {
+    if (!state) return;
+    void client.setDelivery(usingChannel ? "channel" : "poll");
+  }
   function cleanupUnpaired() {
     try {
       (0, import_node_fs2.rmSync)(stateFile(cwd), { force: true });
@@ -21461,9 +21472,13 @@ function createServer(opts = {}) {
     if (!lock.owned || !state) {
       return;
     }
-    if (process.env.HANDOFF_HUB_NO_CHANNEL === "1") {
+    const forceFallback = process.env.HANDOFF_HUB_NO_CHANNEL === "1";
+    const autoFallback = channelSupported === false;
+    if (forceFallback || autoFallback) {
+      reportDelivery(false);
       return;
     }
+    reportDelivery(true);
     client.setToken(state.peerToken);
     channel = startChannel({
       client,
@@ -21517,6 +21532,14 @@ function createServer(opts = {}) {
     const text = await tool.handler(parsed);
     return { content: [{ type: "text", text }] };
   });
+  server.oninitialized = () => {
+    const caps = server.getClientCapabilities();
+    channelSupported = Boolean(caps?.experimental?.["claude/channel"]);
+    if (state) {
+      save({ ...state, channelSupported });
+    }
+    restartChannel();
+  };
   if (lock.owned && state) {
     restartChannel();
   }

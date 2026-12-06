@@ -9,7 +9,20 @@ vi.mock('../src/channel.js', () => ({
   startChannel: (...args: unknown[]) => startChannelMock(...args),
 }));
 
-import { saveState, type SessionState } from '../src/state.js';
+const setDeliveryMock = vi.fn(async () => {});
+vi.mock('../src/relay-client.js', async () => {
+  const actual = await vi.importActual<typeof import('../src/relay-client.js')>('../src/relay-client.js');
+  return {
+    ...actual,
+    RelayClient: class extends actual.RelayClient {
+      setDelivery(...args: unknown[]) {
+        return setDeliveryMock(...args);
+      }
+    },
+  };
+});
+
+import { loadState, saveState, type SessionState } from '../src/state.js';
 
 function baseState(overrides: Partial<SessionState> = {}): SessionState {
   return {
@@ -36,6 +49,7 @@ beforeEach(() => {
   process.env.HANDOFF_HUB_HOME = hhHome;
   cwd = mkdtempSync(path.join(tmpdir(), 'hh-cwd-'));
   startChannelMock.mockClear();
+  setDeliveryMock.mockClear();
 });
 
 afterEach(() => {
@@ -61,5 +75,36 @@ describe('createServer / HANDOFF_HUB_NO_CHANNEL (I7b)', () => {
     const server = createServer({ cwd });
     expect(startChannelMock).not.toHaveBeenCalled();
     server.stop();
+  });
+});
+
+describe('createServer / auto-detected channel support (oninitialized)', () => {
+  test('client without the claude/channel capability: stops the channel, persists channelSupported=false, reports delivery=poll', async () => {
+    saveState(cwd, baseState());
+    const { createServer } = await import('../src/server.js');
+    const created = createServer({ cwd });
+    expect(startChannelMock).toHaveBeenCalledTimes(1); // assumed supported pre-handshake
+
+    vi.spyOn(created.server, 'getClientCapabilities').mockReturnValue({ experimental: {} });
+    created.server.oninitialized?.();
+
+    expect(startChannelMock).toHaveBeenCalledTimes(1); // not started again
+    expect(loadState(cwd)?.channelSupported).toBe(false);
+    expect(setDeliveryMock).toHaveBeenLastCalledWith('poll');
+    created.stop();
+  });
+
+  test('client with the claude/channel capability: keeps the channel running, persists channelSupported=true, reports delivery=channel', async () => {
+    saveState(cwd, baseState());
+    const { createServer } = await import('../src/server.js');
+    const created = createServer({ cwd });
+
+    vi.spyOn(created.server, 'getClientCapabilities').mockReturnValue({ experimental: { 'claude/channel': {} } });
+    created.server.oninitialized?.();
+
+    expect(startChannelMock).toHaveBeenCalledTimes(2); // stopped+restarted on oninitialized
+    expect(loadState(cwd)?.channelSupported).toBe(true);
+    expect(setDeliveryMock).toHaveBeenLastCalledWith('channel');
+    created.stop();
   });
 });
