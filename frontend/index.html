@@ -2,50 +2,197 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
+<meta name="color-scheme" content="dark">
 <title>Handoff Hub -- viewer</title>
 <style>
-  body { font: 13px/1.4 -apple-system, sans-serif; margin: 20px; color: #222; }
-  h1 { font-size: 18px; }
-  h2 { font-size: 14px; margin-top: 28px; color: #555; }
-  table { border-collapse: collapse; width: 100%; margin-top: 6px; }
-  th, td { border: 1px solid #ddd; padding: 4px 8px; text-align: left; vertical-align: top; }
-  th { background: #f5f5f5; font-weight: 600; }
-  tr:nth-child(even) { background: #fafafa; }
-  .status-open { color: #b45309; }
-  .status-answered, .status-active, .status-done { color: #15803d; }
-  .status-closed, .status-rejected { color: #999; }
-  .empty { color: #999; font-style: italic; }
-  .error { color: #b00; }
-  #updated { color: #999; font-size: 11px; }
+  :root {
+    --bg: #0d1117;
+    --panel: #161b22;
+    --border: #2a313c;
+    --text: #e6edf3;
+    --muted: #8b949e;
+    --accent: #58a6ff;
+    --ok: #3fb950;
+    --warn: #d29922;
+    --bad: #8b949e;
+  }
+  * { box-sizing: border-box; }
+  body {
+    font: 14px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+  }
+  header {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 18px 28px;
+    border-bottom: 1px solid var(--border);
+  }
+  header h1 { font-size: 16px; margin: 0; font-weight: 600; }
+  .dot {
+    width: 8px; height: 8px; border-radius: 50%;
+    background: var(--ok);
+    box-shadow: 0 0 0 3px rgba(63, 185, 80, 0.2);
+  }
+  .dot.down { background: var(--bad); box-shadow: 0 0 0 3px rgba(139, 148, 158, 0.2); }
+  #updated { color: var(--muted); font-size: 12px; margin-left: auto; }
+
+  main { padding: 24px 28px 48px; max-width: 1100px; margin: 0 auto; }
+
+  .stats {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+    gap: 12px;
+    margin-bottom: 28px;
+  }
+  .stat {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 14px 16px;
+  }
+  .stat .n { font-size: 24px; font-weight: 700; }
+  .stat .l { color: var(--muted); font-size: 12px; margin-top: 2px; }
+
+  section { margin-bottom: 32px; }
+  section h2 {
+    font-size: 12px; font-weight: 600; text-transform: uppercase;
+    letter-spacing: 0.04em; color: var(--muted); margin: 0 0 10px;
+  }
+
+  .card {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    overflow: hidden;
+  }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; }
+  th, td {
+    padding: 8px 12px;
+    text-align: left;
+    border-bottom: 1px solid var(--border);
+    white-space: nowrap;
+    max-width: 260px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  td.wrap { white-space: normal; }
+  th {
+    color: var(--muted);
+    font-weight: 500;
+    font-size: 11px;
+    text-transform: uppercase;
+    letter-spacing: 0.03em;
+  }
+  tr:last-child td { border-bottom: none; }
+  tr:hover td { background: rgba(255,255,255,0.02); }
+  code { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 12px; color: var(--muted); }
+
+  .badge {
+    display: inline-block;
+    padding: 2px 8px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 600;
+    text-transform: capitalize;
+  }
+  .badge-active, .badge-answered, .badge-done, .badge-delivered { background: rgba(63,185,80,0.15); color: var(--ok); }
+  .badge-pending, .badge-open { background: rgba(210,153,34,0.15); color: var(--warn); }
+  .badge-closed, .badge-rejected { background: rgba(139,148,158,0.15); color: var(--muted); }
+  .badge-auto { background: rgba(88,166,255,0.15); color: var(--accent); }
+  .badge-manual { background: rgba(139,148,158,0.15); color: var(--muted); }
+
+  .empty {
+    padding: 28px;
+    text-align: center;
+    color: var(--muted);
+    font-size: 13px;
+  }
+  .error-banner {
+    display: none;
+    background: rgba(248,81,73,0.1);
+    border: 1px solid rgba(248,81,73,0.4);
+    color: #f85149;
+    padding: 10px 14px;
+    border-radius: 8px;
+    margin-bottom: 20px;
+    font-size: 13px;
+  }
 </style>
 </head>
 <body>
-<h1>Handoff Hub -- viewer</h1>
-<div id="updated">loading...</div>
-<div id="error" class="error"></div>
+<header>
+  <span class="dot" id="dot"></span>
+  <h1>Handoff Hub</h1>
+  <span id="updated">connecting...</span>
+</header>
 
-<h2>Pairings</h2>
-<div id="pairings"></div>
+<main>
+  <div class="error-banner" id="error"></div>
 
-<h2>Peers</h2>
-<div id="peers"></div>
+  <div class="stats">
+    <div class="stat"><div class="n" id="stat-pairings">--</div><div class="l">active pairings</div></div>
+    <div class="stat"><div class="n" id="stat-peers">--</div><div class="l">peers</div></div>
+    <div class="stat"><div class="n" id="stat-open">--</div><div class="l">open questions</div></div>
+    <div class="stat"><div class="n" id="stat-messages">--</div><div class="l">messages (latest 200)</div></div>
+  </div>
 
-<h2>Questions</h2>
-<div id="questions"></div>
+  <section>
+    <h2>Pairings</h2>
+    <div id="pairings" class="card"></div>
+  </section>
 
-<h2>Messages (latest 200)</h2>
-<div id="messages"></div>
+  <section>
+    <h2>Peers</h2>
+    <div id="peers" class="card"></div>
+  </section>
+
+  <section>
+    <h2>Questions</h2>
+    <div id="questions" class="card"></div>
+  </section>
+
+  <section>
+    <h2>Messages</h2>
+    <div id="messages" class="card"></div>
+  </section>
+</main>
 
 <script>
-function table(rows, cols) {
-  if (!rows.length) return '<div class="empty">none</div>';
-  const head = '<tr>' + cols.map(c => `<th>${c}</th>`).join('') + '</tr>';
+function shortId(v) {
+  if (typeof v !== 'string' || v.length <= 10) return v ?? '';
+  return `<code title="${v}">${v.slice(0, 4)}...${v.slice(-4)}</code>`;
+}
+function badge(v) {
+  if (!v) return '';
+  return `<span class="badge badge-${v}">${v}</span>`;
+}
+function ts(v) {
+  if (!v) return '';
+  const d = typeof v === 'number' ? new Date(v * 1000) : new Date(v);
+  return isNaN(d) ? v : d.toLocaleString();
+}
+
+const RENDER = {
+  id: shortId, pairing_id: shortId, from_peer: shortId, to_peer: shortId,
+  asked_by: shortId, answer_msg_id: shortId, msg_id: shortId,
+  status: badge, mode: badge,
+  created_at: ts, last_seen: ts,
+};
+
+function table(rows, cols, labels, emptyText) {
+  if (!rows.length) return `<div class="empty">${emptyText}</div>`;
+  const head = '<tr>' + cols.map((c, i) => `<th>${labels[i]}</th>`).join('') + '</tr>';
   const body = rows.map(r =>
     '<tr>' + cols.map(c => {
       let v = r[c];
-      if (v === null || v === undefined) v = '';
-      const cls = c === 'status' ? ` class="status-${v}"` : '';
-      return `<td${cls}>${String(v)}</td>`;
+      if (v === null || v === undefined) return '<td></td>';
+      const render = RENDER[c];
+      const out = render ? render(v) : String(v);
+      const wrap = c === 'text' ? ' wrap' : '';
+      return `<td class="${c}${wrap}">${out}</td>`;
     }).join('') + '</tr>'
   ).join('');
   return `<table>${head}${body}</table>`;
@@ -55,18 +202,45 @@ async function refresh() {
   try {
     const res = await fetch('/api/state');
     const data = await res.json();
-    if (data.error) {
-      document.getElementById('error').textContent = data.error;
-      return;
-    }
-    document.getElementById('error').textContent = '';
+    if (data.error) throw new Error(data.error);
+
+    document.getElementById('error').style.display = 'none';
+    document.getElementById('dot').classList.remove('down');
     document.getElementById('updated').textContent = 'updated ' + new Date().toLocaleTimeString();
-    document.getElementById('pairings').innerHTML = table(data.pairings, ['id', 'status', 'created_at']);
-    document.getElementById('peers').innerHTML = table(data.peers, ['id', 'pairing_id', 'name', 'role', 'prefix', 'mode', 'last_seen']);
-    document.getElementById('questions').innerHTML = table(data.questions, ['pairing_id', 'question_id', 'feature_id', 'asked_by', 'status', 'answer_msg_id']);
-    document.getElementById('messages').innerHTML = table(data.messages, ['created_at', 'pairing_id', 'from_peer', 'to_peer', 'type', 'text', 'question_id', 'in_reply_to', 'status']);
+
+    const activePairings = data.pairings.filter(p => p.status === 'active').length;
+    const openQuestions = data.questions.filter(q => q.status === 'open').length;
+    document.getElementById('stat-pairings').textContent = activePairings;
+    document.getElementById('stat-peers').textContent = data.peers.length;
+    document.getElementById('stat-open').textContent = openQuestions;
+    document.getElementById('stat-messages').textContent = data.messages.length;
+
+    document.getElementById('pairings').innerHTML = table(
+      data.pairings, ['id', 'status', 'created_at'],
+      ['Id', 'Status', 'Created'],
+      'No pairings yet -- run /pair in one session and /pair CODE in the other.'
+    );
+    document.getElementById('peers').innerHTML = table(
+      data.peers, ['name', 'role', 'prefix', 'mode', 'last_seen'],
+      ['Name', 'Role', 'Prefix', 'Mode', 'Last seen'],
+      'No peers yet.'
+    );
+    document.getElementById('questions').innerHTML = table(
+      data.questions, ['question_id', 'asked_by_name', 'feature_id', 'status', 'answer_msg_id'],
+      ['Question', 'Asked by', 'Feature', 'Status', 'Answer'],
+      'No questions yet.'
+    );
+    document.getElementById('messages').innerHTML = table(
+      data.messages, ['created_at', 'from_name', 'to_name', 'type', 'text', 'status'],
+      ['Time', 'From', 'To', 'Type', 'Text', 'Status'],
+      'No messages yet.'
+    );
   } catch (e) {
-    document.getElementById('error').textContent = 'viewer cannot reach its own server: ' + e;
+    document.getElementById('dot').classList.add('down');
+    document.getElementById('updated').textContent = 'disconnected';
+    const err = document.getElementById('error');
+    err.textContent = 'Cannot read relay.db: ' + e.message + ' -- is the relay running and has anyone paired yet?';
+    err.style.display = 'block';
   }
 }
 

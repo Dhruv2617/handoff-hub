@@ -25,6 +25,8 @@ def fetch_state() -> dict:
     try:
         pairings = [dict(r) for r in conn.execute("SELECT * FROM pairings ORDER BY created_at DESC")]
         peers = [dict(r) for r in conn.execute("SELECT id, pairing_id, name, role, prefix, mode, last_seen FROM peers")]
+        names = {p["id"]: p["name"] for p in peers}
+
         messages = [
             dict(r)
             for r in conn.execute(
@@ -33,7 +35,14 @@ def fetch_state() -> dict:
                 "ORDER BY created_at DESC LIMIT 200"
             )
         ]
+        for m in messages:
+            m["from_name"] = names.get(m["from_peer"], m["from_peer"])
+            m["to_name"] = names.get(m["to_peer"], m["to_peer"])
+
         questions = [dict(r) for r in conn.execute("SELECT * FROM questions")]
+        for q in questions:
+            q["asked_by_name"] = names.get(q["asked_by"], q["asked_by"])
+
         return {"pairings": pairings, "peers": peers, "messages": messages, "questions": questions}
     finally:
         conn.close()
