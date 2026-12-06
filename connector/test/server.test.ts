@@ -10,6 +10,14 @@ vi.mock('../src/channel.js', () => ({
 }));
 
 const setDeliveryMock = vi.fn(async () => {});
+const createPairingMock = vi.fn(async (name: string, role: string) => ({
+  pairing_id: 'p1',
+  code: 'ABCD-1234',
+  expires_at: 0,
+  peer_id: 'peerA',
+  peer_token: 'tok',
+  prefix: 'D',
+}));
 vi.mock('../src/relay-client.js', async () => {
   const actual = await vi.importActual<typeof import('../src/relay-client.js')>('../src/relay-client.js');
   return {
@@ -17,6 +25,9 @@ vi.mock('../src/relay-client.js', async () => {
     RelayClient: class extends actual.RelayClient {
       setDelivery(...args: unknown[]) {
         return setDeliveryMock(...args);
+      }
+      createPairing(...args: [string, string]) {
+        return createPairingMock(...args);
       }
     },
   };
@@ -105,6 +116,37 @@ describe('createServer / auto-detected channel support (oninitialized)', () => {
     expect(startChannelMock).toHaveBeenCalledTimes(2); // stopped+restarted on oninitialized
     expect(loadState(cwd)?.channelSupported).toBe(true);
     expect(setDeliveryMock).toHaveBeenLastCalledWith('channel');
+    created.stop();
+  });
+
+  test('regression: a real pair_create call after oninitialized persists channelSupported onto the freshly built state', async () => {
+    // No saveState before creation: state starts null, same as a session
+    // with no prior pairing -- this is the exact situation that silently
+    // dropped the detected verdict before the fix, since oninitialized's
+    // own `if (state) save(...)` had nothing to save onto at that point,
+    // and pair_create's handler builds a brand new SessionState object that
+    // doesn't carry channelSupported forward on its own.
+    const { createServer } = await import('../src/server.js');
+    const created = createServer({ cwd });
+
+    vi.spyOn(created.server, 'getClientCapabilities').mockReturnValue({ experimental: {} });
+    created.server.oninitialized?.(); // channelSupported becomes false; no state yet to persist onto
+
+    // Invoke the real registered tools/call handler -- the same path a real
+    // MCP client hits -- so pair_create's actual save() (not a test double)
+    // runs, exercising restartChannel()'s wrapper exactly as production does.
+    const callToolHandler = (created.server as unknown as {
+      _requestHandlers: Map<string, (request: unknown) => Promise<unknown>>;
+    })._requestHandlers.get('tools/call');
+    expect(callToolHandler).toBeDefined();
+    await callToolHandler!({
+      method: 'tools/call',
+      params: { name: 'pair_create', arguments: { name: 'D', role: 'backend' } },
+    });
+
+    expect(createPairingMock).toHaveBeenCalledTimes(1);
+    expect(loadState(cwd)?.channelSupported).toBe(false);
+    expect(setDeliveryMock).toHaveBeenLastCalledWith('poll');
     created.stop();
   });
 });

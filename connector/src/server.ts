@@ -104,6 +104,16 @@ export function createServer(opts: { cwd?: string } = {}): HandoffHubServer {
     if (!lock.owned || !state) {
       return;
     }
+    // Persist the auto-detected verdict onto whatever state currently
+    // exists. Necessary here (not just in oninitialized below): pair_create/
+    // pair_join replace `state` wholesale with a freshly built object AFTER
+    // oninitialized already ran and set channelSupported in this closure --
+    // that fresh object has no channelSupported field of its own yet, and
+    // poll-wake.ts (a separate process, reads only the state file) needs it
+    // there to make the same call this in-memory decision just made.
+    if (channelSupported !== undefined && state.channelSupported !== channelSupported) {
+      save({ ...state, channelSupported });
+    }
     // HANDOFF_HUB_NO_CHANNEL=1 is a manual override (testing, or forcing the
     // fallback) and always wins. Otherwise, auto-detected client capabilities
     // decide: if the connected Claude Code did not declare support for
@@ -187,9 +197,9 @@ export function createServer(opts: { cwd?: string } = {}): HandoffHubServer {
   server.oninitialized = () => {
     const caps = server.getClientCapabilities();
     channelSupported = Boolean((caps?.experimental as Record<string, unknown> | undefined)?.['claude/channel']);
-    if (state) {
-      save({ ...state, channelSupported });
-    }
+    // restartChannel() persists channelSupported onto whatever state exists
+    // right now (if any) -- and does so again, correctly, after a later
+    // pair_create/pair_join replaces `state` with a freshly built object.
     restartChannel();
   };
 

@@ -21472,6 +21472,9 @@ function createServer(opts = {}) {
     if (!lock.owned || !state) {
       return;
     }
+    if (channelSupported !== void 0 && state.channelSupported !== channelSupported) {
+      save({ ...state, channelSupported });
+    }
     const forceFallback = process.env.HANDOFF_HUB_NO_CHANNEL === "1";
     const autoFallback = channelSupported === false;
     if (forceFallback || autoFallback) {
@@ -21535,9 +21538,6 @@ function createServer(opts = {}) {
   server.oninitialized = () => {
     const caps = server.getClientCapabilities();
     channelSupported = Boolean(caps?.experimental?.["claude/channel"]);
-    if (state) {
-      save({ ...state, channelSupported });
-    }
     restartChannel();
   };
   if (lock.owned && state) {
