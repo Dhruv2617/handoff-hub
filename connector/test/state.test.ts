@@ -93,6 +93,42 @@ describe('state file round trip', () => {
   });
 });
 
+describe('session-scoped state', () => {
+  test('two sessions in the same cwd get independent state files', () => {
+    const a = { ...sampleState(), peerId: 'peer-a' };
+    const b = { ...sampleState(), peerId: 'peer-b' };
+    saveState(cwd, a, 'session-a');
+    saveState(cwd, b, 'session-b');
+    expect(loadState(cwd, 'session-a')?.peerId).toBe('peer-a');
+    expect(loadState(cwd, 'session-b')?.peerId).toBe('peer-b');
+    expect(stateFile(cwd, 'session-a')).not.toBe(stateFile(cwd, 'session-b'));
+  });
+
+  test('the first session to load claims a pre-existing legacy state file and removes it', () => {
+    const legacy = sampleState();
+    saveState(cwd, legacy); // pre-upgrade write, no sessionId
+    const claimed = loadState(cwd, 'session-a');
+    expect(claimed).toEqual(legacy);
+    expect(loadState(cwd, 'session-a')).toEqual(legacy); // now at its own path
+    expect(loadState(cwd)).toBeNull(); // legacy file consumed, not left for a second claimant
+  });
+
+  test('a second session finds nothing left to claim once the legacy file is gone', () => {
+    saveState(cwd, sampleState());
+    loadState(cwd, 'session-a'); // claims it
+    expect(loadState(cwd, 'session-b')).toBeNull();
+  });
+
+  test('acquireLock scoped by sessionId: two sessions in the same cwd both own their own lock', () => {
+    const a = acquireLock(cwd, 'main', 'session-a');
+    const b = acquireLock(cwd, 'main', 'session-b');
+    expect(a.owned).toBe(true);
+    expect(b.owned).toBe(true);
+    a.release();
+    b.release();
+  });
+});
+
 describe('acquireLock', () => {
   test('second session in same repo does not own', () => {
     const a = acquireLock(cwd);

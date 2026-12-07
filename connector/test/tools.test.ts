@@ -179,7 +179,7 @@ describe('buildTools', () => {
   });
 
   test('not owned -> passive message', async () => {
-    expect(await callAs({ owned: false }, 'peer', {})).toContain('owns the pairing');
+    expect(await callAs({ owned: false }, 'peer', {})).toContain('already owns this exact session');
   });
 
   test('no state -> not paired message (non pair_* tool)', async () => {

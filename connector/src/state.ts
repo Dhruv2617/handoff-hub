@@ -64,13 +64,26 @@ function sessionsDir(): string {
   return path.join(homeDir(), 'sessions');
 }
 
-export function stateFile(cwd: string): string {
-  const hash = createHash('sha256').update(cwd).digest('hex').slice(0, 16);
+/**
+ * State is keyed by cwd alone, unless a sessionId is given (Claude Code
+ * passes one as CLAUDE_CODE_SESSION_ID to the MCP server process, and as
+ * `session_id` on every hook's stdin JSON): then it's keyed by (cwd,
+ * sessionId) instead, so two Claude Code sessions in the literal same
+ * directory each get their own state file, lock, and relay peer identity
+ * instead of fighting over one. A host that doesn't supply a session id
+ * falls back to the pre-existing cwd-only behaviour unchanged.
+ */
+export function stateFile(cwd: string, sessionId?: string): string {
+  const key = sessionId ? `${cwd}\u0000${sessionId}` : cwd;
+  const hash = createHash('sha256').update(key).digest('hex').slice(0, 16);
   return path.join(sessionsDir(), `${hash}.json`);
 }
 
-export function loadState(cwd: string): SessionState | null {
-  const file = stateFile(cwd);
+function legacyStateFile(cwd: string): string {
+  return stateFile(cwd);
+}
+
+function readStateFile(file: string): SessionState | null {
   if (!existsSync(file)) {
     return null;
   }
@@ -87,8 +100,34 @@ export function loadState(cwd: string): SessionState | null {
   }
 }
 
-export function saveState(cwd: string, state: SessionState): void {
-  const file = stateFile(cwd);
+export function loadState(cwd: string, sessionId?: string): SessionState | null {
+  const direct = readStateFile(stateFile(cwd, sessionId));
+  if (direct || !sessionId) {
+    return direct;
+  }
+  // This session has no state of its own yet, but a session-agnostic
+  // (pre-upgrade) state file might exist from before per-session scoping was
+  // added. Claim it for this session -- preserving continuity for the
+  // overwhelmingly common case of one session per directory -- then remove
+  // it so a second, concurrent session in the same directory doesn't also
+  // try to claim the same relay peer identity. If another session wins that
+  // race, both end up with their own copy and at most one re-pairs later --
+  // never silent corruption of a shared file.
+  const legacy = readStateFile(legacyStateFile(cwd));
+  if (!legacy) {
+    return null;
+  }
+  saveState(cwd, legacy, sessionId);
+  try {
+    unlinkSync(legacyStateFile(cwd));
+  } catch {
+    // Best-effort; see comment above.
+  }
+  return legacy;
+}
+
+export function saveState(cwd: string, state: SessionState, sessionId?: string): void {
+  const file = stateFile(cwd, sessionId);
   mkdirSync(path.dirname(file), { recursive: true });
   const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
   writeFileSync(tmp, JSON.stringify(state, null, 2), { mode: 0o600 });
@@ -106,9 +145,10 @@ function isAlive(pid: number): boolean {
 
 export function acquireLock(
   cwd: string,
-  kind: string = 'main'
+  kind: string = 'main',
+  sessionId?: string
 ): { owned: boolean; release(): void } {
-  const file = stateFile(cwd);
+  const file = stateFile(cwd, sessionId);
   // 'main' keeps the original filename (`${file}.lock`) so existing callers
   // and state tied to it are unaffected. Any other kind gets its own,
   // separate lock file -- e.g. poll-wake.ts's fallback poller must not be

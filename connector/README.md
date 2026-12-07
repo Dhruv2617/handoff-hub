@@ -48,7 +48,17 @@ asserts this directly.
 - `src/schema.ts` — zod schemas mirroring the relay's wire types.
 - `src/ids.ts` — ULID generation.
 - `src/state.ts` — `SessionState` persistence (`loadState`/`saveState`) and
-  single-owner locking (`acquireLock`) per repo working directory.
+  locking (`acquireLock`), keyed by the repo working directory alone, or by
+  (working directory, Claude Code session id) when the host supplies one --
+  `CLAUDE_CODE_SESSION_ID` for the MCP server process, `session_id` on every
+  hook's stdin JSON. This is what lets two Claude Code sessions in the exact
+  same directory each own an independent pairing instead of one blocking the
+  other with "another session owns the pairing": each gets its own state
+  file, lock, and relay peer identity. A pre-existing, session-agnostic
+  state file (from before this was added) is claimed by the first session
+  that loads state in that directory, preserving continuity for the common
+  one-session-per-directory case; a second session then starts unpaired, the
+  same as a fresh install.
 - `src/relay-client.ts` — `RelayClient`: HTTP + SSE client to the relay,
   including `stream()` (reconnecting SSE subscription with backoff and
   `Last-Event-ID` resume).

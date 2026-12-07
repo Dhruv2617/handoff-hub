@@ -55,9 +55,15 @@ function baseState(overrides: Partial<SessionState> = {}): SessionState {
 let hhHome: string;
 let cwd: string;
 
+// Fixed, not the ambient CLAUDE_CODE_SESSION_ID this test process may itself
+// be running under (server.ts reads that env var) -- keeps these tests
+// independent of whatever host happens to run them.
+const TEST_SESSION_ID = 'test-session-id';
+
 beforeEach(() => {
   hhHome = mkdtempSync(path.join(tmpdir(), 'hh-home-'));
   process.env.HANDOFF_HUB_HOME = hhHome;
+  process.env.CLAUDE_CODE_SESSION_ID = TEST_SESSION_ID;
   cwd = mkdtempSync(path.join(tmpdir(), 'hh-cwd-'));
   startChannelMock.mockClear();
   setDeliveryMock.mockClear();
@@ -66,13 +72,14 @@ beforeEach(() => {
 afterEach(() => {
   delete process.env.HANDOFF_HUB_HOME;
   delete process.env.HANDOFF_HUB_NO_CHANNEL;
+  delete process.env.CLAUDE_CODE_SESSION_ID;
   rmSync(hhHome, { recursive: true, force: true });
   rmSync(cwd, { recursive: true, force: true });
 });
 
 describe('createServer / HANDOFF_HUB_NO_CHANNEL (I7b)', () => {
   test('starts the channel when HANDOFF_HUB_NO_CHANNEL is unset', async () => {
-    saveState(cwd, baseState());
+    saveState(cwd, baseState(), TEST_SESSION_ID);
     const { createServer } = await import('../src/server.js');
     const server = createServer({ cwd });
     expect(startChannelMock).toHaveBeenCalledTimes(1);
@@ -81,7 +88,7 @@ describe('createServer / HANDOFF_HUB_NO_CHANNEL (I7b)', () => {
 
   test('does not start the channel when HANDOFF_HUB_NO_CHANNEL=1, leaving the fallback poller as the sole delivery path', async () => {
     process.env.HANDOFF_HUB_NO_CHANNEL = '1';
-    saveState(cwd, baseState());
+    saveState(cwd, baseState(), TEST_SESSION_ID);
     const { createServer } = await import('../src/server.js');
     const server = createServer({ cwd });
     expect(startChannelMock).not.toHaveBeenCalled();
@@ -91,7 +98,7 @@ describe('createServer / HANDOFF_HUB_NO_CHANNEL (I7b)', () => {
 
 describe('createServer / auto-detected channel support (oninitialized)', () => {
   test('client without the claude/channel capability: stops the channel, persists channelSupported=false, reports delivery=poll', async () => {
-    saveState(cwd, baseState());
+    saveState(cwd, baseState(), TEST_SESSION_ID);
     const { createServer } = await import('../src/server.js');
     const created = createServer({ cwd });
     expect(startChannelMock).toHaveBeenCalledTimes(1); // assumed supported pre-handshake
@@ -100,13 +107,13 @@ describe('createServer / auto-detected channel support (oninitialized)', () => {
     created.server.oninitialized?.();
 
     expect(startChannelMock).toHaveBeenCalledTimes(1); // not started again
-    expect(loadState(cwd)?.channelSupported).toBe(false);
+    expect(loadState(cwd, TEST_SESSION_ID)?.channelSupported).toBe(false);
     expect(setDeliveryMock).toHaveBeenLastCalledWith('poll');
     created.stop();
   });
 
   test('client with the claude/channel capability: keeps the channel running, persists channelSupported=true, reports delivery=channel', async () => {
-    saveState(cwd, baseState());
+    saveState(cwd, baseState(), TEST_SESSION_ID);
     const { createServer } = await import('../src/server.js');
     const created = createServer({ cwd });
 
@@ -114,7 +121,7 @@ describe('createServer / auto-detected channel support (oninitialized)', () => {
     created.server.oninitialized?.();
 
     expect(startChannelMock).toHaveBeenCalledTimes(2); // stopped+restarted on oninitialized
-    expect(loadState(cwd)?.channelSupported).toBe(true);
+    expect(loadState(cwd, TEST_SESSION_ID)?.channelSupported).toBe(true);
     expect(setDeliveryMock).toHaveBeenLastCalledWith('channel');
     created.stop();
   });
@@ -145,7 +152,7 @@ describe('createServer / auto-detected channel support (oninitialized)', () => {
     });
 
     expect(createPairingMock).toHaveBeenCalledTimes(1);
-    expect(loadState(cwd)?.channelSupported).toBe(false);
+    expect(loadState(cwd, TEST_SESSION_ID)?.channelSupported).toBe(false);
     expect(setDeliveryMock).toHaveBeenLastCalledWith('poll');
     created.stop();
   });

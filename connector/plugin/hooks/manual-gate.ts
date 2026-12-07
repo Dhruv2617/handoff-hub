@@ -32,12 +32,13 @@ async function main(): Promise<void> {
   const raw = await readStdin();
   const input = JSON.parse(raw) as {
     cwd?: string;
+    session_id?: string;
     tool_input?: { msg_id?: string };
   };
   const cwd = input.cwd;
   const msgId = input.tool_input?.msg_id;
 
-  const state = cwd ? loadState(cwd) : null;
+  const state = cwd ? loadState(cwd, input.session_id) : null;
   const pendingMsg = state && msgId ? state.pending[msgId] : undefined;
   const type = pendingMsg?.type ?? 'message';
   const questionId = pendingMsg?.question_id ?? msgId ?? 'unknown';

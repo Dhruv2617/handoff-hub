@@ -24,13 +24,13 @@ function describeMessage(m: Message): string {
 
 async function main(): Promise<void> {
   const raw = await readStdin();
-  const input = JSON.parse(raw) as { cwd?: string };
+  const input = JSON.parse(raw) as { cwd?: string; session_id?: string };
   const cwd = input.cwd;
   if (!cwd) {
     return;
   }
 
-  const state = loadState(cwd);
+  const state = loadState(cwd, input.session_id);
   if (!state || !state.partner) {
     return;
   }

@@ -34,12 +34,15 @@ function homeDir() {
 function sessionsDir() {
   return import_node_path.default.join(homeDir(), "sessions");
 }
-function stateFile(cwd) {
-  const hash = (0, import_node_crypto.createHash)("sha256").update(cwd).digest("hex").slice(0, 16);
+function stateFile(cwd, sessionId) {
+  const key = sessionId ? `${cwd}\0${sessionId}` : cwd;
+  const hash = (0, import_node_crypto.createHash)("sha256").update(key).digest("hex").slice(0, 16);
   return import_node_path.default.join(sessionsDir(), `${hash}.json`);
 }
-function loadState(cwd) {
-  const file = stateFile(cwd);
+function legacyStateFile(cwd) {
+  return stateFile(cwd);
+}
+function readStateFile(file) {
   if (!(0, import_node_fs.existsSync)(file)) {
     return null;
   }
@@ -50,8 +53,24 @@ function loadState(cwd) {
     return null;
   }
 }
-function saveState(cwd, state) {
-  const file = stateFile(cwd);
+function loadState(cwd, sessionId) {
+  const direct = readStateFile(stateFile(cwd, sessionId));
+  if (direct || !sessionId) {
+    return direct;
+  }
+  const legacy = readStateFile(legacyStateFile(cwd));
+  if (!legacy) {
+    return null;
+  }
+  saveState(cwd, legacy, sessionId);
+  try {
+    (0, import_node_fs.unlinkSync)(legacyStateFile(cwd));
+  } catch {
+  }
+  return legacy;
+}
+function saveState(cwd, state, sessionId) {
+  const file = stateFile(cwd, sessionId);
   (0, import_node_fs.mkdirSync)(import_node_path.default.dirname(file), { recursive: true });
   const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
   (0, import_node_fs.writeFileSync)(tmp, JSON.stringify(state, null, 2), { mode: 384 });
@@ -65,8 +84,8 @@ function isAlive(pid) {
     return false;
   }
 }
-function acquireLock(cwd, kind = "main") {
-  const file = stateFile(cwd);
+function acquireLock(cwd, kind = "main", sessionId) {
+  const file = stateFile(cwd, sessionId);
   const lockFile = kind === "main" ? `${file}.lock` : `${file}.${kind}.lock`;
   (0, import_node_fs.mkdirSync)(import_node_path.default.dirname(file), { recursive: true });
   const tryWrite = () => {
@@ -362,10 +381,11 @@ async function main() {
   const raw = await readStdin();
   const input = JSON.parse(raw);
   const cwd = input.cwd;
+  const sessionId = input.session_id;
   if (!cwd) {
     return;
   }
-  const state = loadState(cwd);
+  const state = loadState(cwd, sessionId);
   if (!state || !state.partner) {
     return;
   }
@@ -374,7 +394,7 @@ async function main() {
   if (!forceFallback && !autoFallback) {
     return;
   }
-  const lock = acquireLock(cwd, "poll-wake");
+  const lock = acquireLock(cwd, "poll-wake", sessionId);
   if (!lock.owned) {
     return;
   }
@@ -385,7 +405,7 @@ async function main() {
     if (messages.length === 0) {
       return;
     }
-    const latest = loadState(cwd) ?? state;
+    const latest = loadState(cwd, sessionId) ?? state;
     const partnerName = latest.partner?.name ?? "your partner";
     const mode = latest.mode;
     let maxSeq = latest.lastSeenSeq;
@@ -404,7 +424,7 @@ async function main() {
       }
     }
     if (maxSeq > latest.lastSeenSeq) {
-      saveState(cwd, { ...latest, pending, lastSeenSeq: maxSeq });
+      saveState(cwd, { ...latest, pending, lastSeenSeq: maxSeq }, sessionId);
       process.exitCode = 2;
     }
   } finally {

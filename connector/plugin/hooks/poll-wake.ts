@@ -29,13 +29,14 @@ function readStdin(): Promise<string> {
 
 async function main(): Promise<void> {
   const raw = await readStdin();
-  const input = JSON.parse(raw) as { cwd?: string };
+  const input = JSON.parse(raw) as { cwd?: string; session_id?: string };
   const cwd = input.cwd;
+  const sessionId = input.session_id;
   if (!cwd) {
     return;
   }
 
-  const state = loadState(cwd);
+  const state = loadState(cwd, sessionId);
   if (!state || !state.partner) {
     return;
   }
@@ -60,7 +61,7 @@ async function main(): Promise<void> {
   // MCP server process holds the main lock for its entire lifetime, so
   // sharing it here would mean this poller could never run at all whenever
   // the server is also up.
-  const lock = acquireLock(cwd, 'poll-wake');
+  const lock = acquireLock(cwd, 'poll-wake', sessionId);
   if (!lock.owned) {
     return;
   }
@@ -76,7 +77,7 @@ async function main(): Promise<void> {
 
     // Re-read state: it may have moved on (e.g. via the MCP channel, or a
     // concurrent request) while this long-poll was in flight.
-    const latest = loadState(cwd) ?? state;
+    const latest = loadState(cwd, sessionId) ?? state;
     const partnerName = latest.partner?.name ?? 'your partner';
     const mode = latest.mode;
 
@@ -103,7 +104,7 @@ async function main(): Promise<void> {
     }
 
     if (maxSeq > latest.lastSeenSeq) {
-      saveState(cwd, { ...latest, pending, lastSeenSeq: maxSeq });
+      saveState(cwd, { ...latest, pending, lastSeenSeq: maxSeq }, sessionId);
       process.exitCode = 2;
     }
   } finally {

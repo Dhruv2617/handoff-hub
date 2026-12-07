@@ -34,12 +34,15 @@ function homeDir() {
 function sessionsDir() {
   return import_node_path.default.join(homeDir(), "sessions");
 }
-function stateFile(cwd) {
-  const hash = (0, import_node_crypto.createHash)("sha256").update(cwd).digest("hex").slice(0, 16);
+function stateFile(cwd, sessionId) {
+  const key = sessionId ? `${cwd}\0${sessionId}` : cwd;
+  const hash = (0, import_node_crypto.createHash)("sha256").update(key).digest("hex").slice(0, 16);
   return import_node_path.default.join(sessionsDir(), `${hash}.json`);
 }
-function loadState(cwd) {
-  const file = stateFile(cwd);
+function legacyStateFile(cwd) {
+  return stateFile(cwd);
+}
+function readStateFile(file) {
   if (!(0, import_node_fs.existsSync)(file)) {
     return null;
   }
@@ -49,6 +52,29 @@ function loadState(cwd) {
   } catch {
     return null;
   }
+}
+function loadState(cwd, sessionId) {
+  const direct = readStateFile(stateFile(cwd, sessionId));
+  if (direct || !sessionId) {
+    return direct;
+  }
+  const legacy = readStateFile(legacyStateFile(cwd));
+  if (!legacy) {
+    return null;
+  }
+  saveState(cwd, legacy, sessionId);
+  try {
+    (0, import_node_fs.unlinkSync)(legacyStateFile(cwd));
+  } catch {
+  }
+  return legacy;
+}
+function saveState(cwd, state, sessionId) {
+  const file = stateFile(cwd, sessionId);
+  (0, import_node_fs.mkdirSync)(import_node_path.default.dirname(file), { recursive: true });
+  const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
+  (0, import_node_fs.writeFileSync)(tmp, JSON.stringify(state, null, 2), { mode: 384 });
+  (0, import_node_fs.renameSync)(tmp, file);
 }
 
 // plugin/hooks/manual-gate.ts
@@ -79,7 +105,7 @@ async function main() {
   const input = JSON.parse(raw);
   const cwd = input.cwd;
   const msgId = input.tool_input?.msg_id;
-  const state = cwd ? loadState(cwd) : null;
+  const state = cwd ? loadState(cwd, input.session_id) : null;
   const pendingMsg = state && msgId ? state.pending[msgId] : void 0;
   const type = pendingMsg?.type ?? "message";
   const questionId = pendingMsg?.question_id ?? msgId ?? "unknown";

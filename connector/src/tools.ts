@@ -17,6 +17,8 @@ export type ToolDeps = {
   state(): SessionState | null;
   save(s: SessionState): void;
   cwd: string;
+  /** Claude Code's per-session id, if the host supplies one. See state.ts. */
+  sessionId?: string;
   owned(): boolean;
   /**
    * Optional: called by the unpair tool after the relay-side unpair
@@ -32,7 +34,8 @@ export type ToolDeps = {
 const FEATURE_ID_PATTERN = /^[A-Za-z0-9._-]+$/;
 
 const NOT_PAIRED = 'Not paired. Run /pair first.';
-const NOT_OWNED = 'Another Claude session in this repo owns the pairing. Use that session.';
+const NOT_OWNED =
+  'Another handoff-hub process already owns this exact session. Restart this session and try again.';
 const OVERDUE_MS = 30 * 60 * 1000;
 
 function rateLimitMessage(err: RelayError): string {
@@ -397,7 +400,7 @@ export function buildTools(deps: ToolDeps): Tool[] {
         } else {
           try {
             const fs = await import('node:fs');
-            fs.rmSync(stateFile(deps.cwd), { force: true });
+            fs.rmSync(stateFile(deps.cwd, deps.sessionId), { force: true });
           } catch {
             // Best-effort cleanup; the relay-side unpair already happened.
           }

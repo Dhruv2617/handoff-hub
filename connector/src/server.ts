@@ -49,9 +49,14 @@ export type HandoffHubServer = {
  */
 export function createServer(opts: { cwd?: string } = {}): HandoffHubServer {
   const cwd = opts.cwd ?? process.cwd();
-  const lock = acquireLock(cwd);
+  // Claude Code sets this for the MCP server process it spawns, the same
+  // value its hooks receive as `session_id` on stdin. Scoping state by
+  // (cwd, sessionId) instead of cwd alone is what lets two sessions in the
+  // literal same directory each own an independent pairing -- see state.ts.
+  const sessionId = process.env.CLAUDE_CODE_SESSION_ID || undefined;
+  const lock = acquireLock(cwd, 'main', sessionId);
 
-  let state: SessionState | null = loadState(cwd);
+  let state: SessionState | null = loadState(cwd, sessionId);
   const client = new RelayClient(state?.relayUrl ?? defaultRelayUrl(), state?.peerToken);
 
   const server = new Server({ name: 'handoff-hub', version: '0.1.0' }, { capabilities: CAPABILITIES, instructions: INSTRUCTIONS });
@@ -62,7 +67,7 @@ export function createServer(opts: { cwd?: string } = {}): HandoffHubServer {
 
   function save(s: SessionState): void {
     state = s;
-    saveState(cwd, s);
+    saveState(cwd, s, sessionId);
   }
 
   let channel: { stop(): void } | null = null;
@@ -91,7 +96,7 @@ export function createServer(opts: { cwd?: string } = {}): HandoffHubServer {
   // save() (e.g. from set_feature) can resurrect the file from stale state.
   function cleanupUnpaired(): void {
     try {
-      rmSync(stateFile(cwd), { force: true });
+      rmSync(stateFile(cwd, sessionId), { force: true });
     } catch {
       // Best-effort: the relay-side unpair already happened regardless.
     }
@@ -151,6 +156,7 @@ export function createServer(opts: { cwd?: string } = {}): HandoffHubServer {
       save(s);
     },
     cwd,
+    sessionId,
     owned: () => lock.owned,
     onUnpaired: cleanupUnpaired,
   });
