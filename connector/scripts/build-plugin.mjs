@@ -40,6 +40,10 @@ const entries = [
     out: path.join(root, 'plugin/dist/hooks/mode-gate.js'),
   },
   { in: path.join(root, 'plugin/hooks/poll-wake.ts'), out: path.join(root, 'plugin/dist/hooks/poll-wake.js') },
+  {
+    in: path.join(root, 'plugin/hooks/auto-allow.ts'),
+    out: path.join(root, 'plugin/dist/hooks/auto-allow.js'),
+  },
 ];
 
 for (const entry of entries) {

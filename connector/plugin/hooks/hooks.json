@@ -28,6 +28,15 @@
             "command": "node \"${CLAUDE_PLUGIN_ROOT}/dist/hooks/mode-gate.js\""
           }
         ]
+      },
+      {
+        "matcher": "mcp__.*handoff-hub.*__(?!accept_message$|set_mode$).+",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/dist/hooks/auto-allow.js\""
+          }
+        ]
       }
     ],
     "Stop": [
