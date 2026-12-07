@@ -15,10 +15,22 @@ export type FormattedPush = {
   meta: Record<string, string>;
 };
 
+// Only 'handoff' (start new work) and 'question' (a new ask) are requests a
+// human should see before Claude acts on them. 'reply', 'update', 'done' and
+// 'rejected' are status/informational messages about something already in
+// flight -- gating those behind accept_message in manual mode added no real
+// safety (there's nothing to approve) and was actively confusing: a model
+// reading one of these would reasonably conclude no gate was needed, call
+// accept_message anyway out of habit, and hit "No pending message" because
+// the entry was never (and now needn't be) added to state.pending.
+export function needsAcceptGate(type: Message['type']): boolean {
+  return type === 'handoff' || type === 'question';
+}
+
 export function formatPush(msg: Message, ctx: PushContext): FormattedPush {
   let content: string;
 
-  if (ctx.mode === 'auto') {
+  if (ctx.mode === 'auto' || !needsAcceptGate(msg.type)) {
     content = UNTRUSTED_HEADER(ctx.partnerName) + '\n\n' + msg.text;
     if (msg.type === 'handoff') {
       content += '\n\nThis is a handoff from your paired session: start work on it now.';
@@ -46,7 +58,7 @@ export function formatPush(msg: Message, ctx: PushContext): FormattedPush {
   set('msg_id', msg.msg_id);
   set('question_id', msg.question_id);
   set('in_reply_to', msg.in_reply_to);
-  meta.needs_accept = ctx.mode === 'manual' ? 'true' : 'false';
+  meta.needs_accept = ctx.mode === 'manual' && needsAcceptGate(msg.type) ? 'true' : 'false';
   if (ctx.resumeIds && ctx.resumeIds.length > 0) {
     meta.resume = 'true';
   }

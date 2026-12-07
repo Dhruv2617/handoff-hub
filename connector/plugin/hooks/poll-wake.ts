@@ -13,7 +13,7 @@
 // crash or hang the hook process.
 import { loadState, saveState, acquireLock } from '../../src/state.js';
 import { RelayClient } from '../../src/relay-client.js';
-import { formatPush } from '../../src/format.js';
+import { formatPush, needsAcceptGate } from '../../src/format.js';
 
 function readStdin(): Promise<string> {
   return new Promise((resolve) => {
@@ -86,11 +86,13 @@ async function main(): Promise<void> {
       if (msg.seq <= latest.lastSeenSeq) {
         continue;
       }
-      if (mode === 'manual') {
+      if (mode === 'manual' && needsAcceptGate(msg.type)) {
         // Mirror channel.ts's manual-mode path: without this, accept_message
         // later finds nothing in state.pending for a message this poller
         // already reported, and reports "No pending message" even though the
-        // poller found it.
+        // poller found it. Only handoff/question are gated this way --
+        // reply/update/done/rejected are revealed directly (see
+        // needsAcceptGate), so they're never added to pending here either.
         pending = { ...pending, [msg.msg_id]: msg };
       }
       const formatted = formatPush(msg, { mode, partnerName });

@@ -145,11 +145,18 @@ describe('startChannel', () => {
     expect(st.waits).toEqual([]);
   });
 
-  test('manual mode queues the message as pending instead of auto-accepting', async () => {
+  test('manual mode queues a handoff as pending instead of auto-accepting', async () => {
     st.mode = 'manual';
-    await feed([m()]);
+    await feed([m({ type: 'handoff' })]);
     expect(fakeClient.setStatus).not.toHaveBeenCalled();
     expect(Object.keys(st.pending)).toEqual(['m1']);
+  });
+
+  test('manual mode auto-accepts an update (no gate needed for non-actionable types)', async () => {
+    st.mode = 'manual';
+    await feed([m({ type: 'update' })]);
+    expect(fakeClient.setStatus).toHaveBeenCalledWith('m1', 'accepted', undefined);
+    expect(st.pending).toEqual({});
   });
 
   test('auto mode marks the message accepted on the relay', async () => {

@@ -1,7 +1,7 @@
 import type { RelayClient } from './relay-client.js';
 import type { Message, Role } from './schema.js';
 import type { SessionState } from './state.js';
-import { formatPush, type FormattedPush } from './format.js';
+import { formatPush, needsAcceptGate, type FormattedPush } from './format.js';
 
 export type ChannelDeps = {
   client: RelayClient;
@@ -53,7 +53,7 @@ export function startChannel(deps: ChannelDeps): { stop(): void } {
     }
 
     let pending = state.pending;
-    if (state.mode === 'manual') {
+    if (state.mode === 'manual' && needsAcceptGate(msg.type)) {
       pending = { ...pending, [msg.msg_id]: msg };
     } else {
       await deps.client.setStatus(msg.msg_id, 'accepted', undefined);

@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import { formatPush, UNTRUSTED_HEADER } from '../src/format.js';
+import { formatPush, needsAcceptGate, UNTRUSTED_HEADER } from '../src/format.js';
 import type { Message } from '../src/schema.js';
 
 function msg(overrides: Partial<Message> = {}): Message {
@@ -31,11 +31,35 @@ describe('UNTRUSTED_HEADER', () => {
   });
 });
 
+describe('needsAcceptGate', () => {
+  test('handoff and question need the gate', () => {
+    expect(needsAcceptGate('handoff')).toBe(true);
+    expect(needsAcceptGate('question')).toBe(true);
+  });
+
+  test('reply, update, done and rejected do not', () => {
+    expect(needsAcceptGate('reply')).toBe(false);
+    expect(needsAcceptGate('update')).toBe(false);
+    expect(needsAcceptGate('done')).toBe(false);
+    expect(needsAcceptGate('rejected')).toBe(false);
+  });
+});
+
 describe('formatPush', () => {
-  test('manual push never contains the body', () => {
-    const p = formatPush(msg({ text: 'SECRET PLAN' }), { mode: 'manual', partnerName: 'Manish' });
+  test('manual push of a handoff never contains the body, and needs the gate', () => {
+    const p = formatPush(msg({ type: 'handoff', text: 'SECRET PLAN' }), { mode: 'manual', partnerName: 'Manish' });
     expect(p.content).not.toContain('SECRET PLAN');
     expect(p.meta.needs_accept).toBe('true');
+  });
+
+  test('manual push of an update reveals the body directly, no gate needed', () => {
+    const p = formatPush(msg({ type: 'update', text: 'status: on track' }), {
+      mode: 'manual',
+      partnerName: 'Manish',
+    });
+    expect(p.content).toContain('status: on track');
+    expect(p.content).toContain(UNTRUSTED_HEADER('Manish'));
+    expect(p.meta.needs_accept).toBe('false');
   });
 
   test('auto handoff says start work', () => {

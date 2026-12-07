@@ -53,7 +53,11 @@ asserts this directly.
   including `stream()` (reconnecting SSE subscription with backoff and
   `Last-Event-ID` resume).
 - `src/format.ts` — `formatPush`: formats a pushed message for auto/manual
-  push modes; never leaks raw message text in manual mode.
+  push modes. `needsAcceptGate(type)` says which types gate behind
+  `accept_message`/`reject_message` in manual mode (`handoff`, `question` —
+  new, actionable requests) versus which are revealed directly even in
+  manual mode (`reply`, `update`, `done`, `rejected` — status about
+  something already in flight, nothing to approve).
 - `src/tools.ts` — `buildTools`: the MCP tool definitions (`pair_create`,
   `ask`, `reply`, `accept_message`, etc.).
 - `src/channel.ts` — `startChannel`: consumes `RelayClient.stream`, updates
