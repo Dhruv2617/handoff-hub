@@ -61,22 +61,26 @@ describe('startChannel', () => {
   let onUnpairedCb: () => void;
   let onPairedCb: (p: { id: string; name: string; role: string }) => void;
   let onLeftCb: (id: string) => void;
+  let onOpenCb: () => void;
   let seq: number;
 
   const fakeClient = {
     setStatus: vi.fn().mockResolvedValue(undefined),
+    me: vi.fn().mockResolvedValue({ peers: [] }),
     stream: vi.fn(
       (
         _afterSeq: number,
         onMessage: (m: Message) => void,
         onUnpaired: () => void,
         onPaired?: (p: { id: string; name: string; role: string }) => void,
-        onLeft?: (id: string) => void
+        onLeft?: (id: string) => void,
+        onOpen?: () => void
       ) => {
       onMessageCb = onMessage;
       onUnpairedCb = onUnpaired;
       onPairedCb = onPaired!;
       onLeftCb = onLeft!;
+      onOpenCb = onOpen!;
       return { close: vi.fn() };
       }
     ),
@@ -181,6 +185,16 @@ describe('startChannel', () => {
     onPairedCb({ id: 'peerC', name: 'Priya', role: 'design' });
     expect(st.peers.peerC).toEqual({ name: 'Priya', role: 'design' });
     expect(st.peers.peerB).toBeDefined();
+  });
+
+  test('stream open resyncs the roster from /v1/me', async () => {
+    st.peers = { stale: { name: 'Gone', role: 'x' } };
+    fakeClient.me.mockResolvedValueOnce({
+      peers: [{ id: 'peerC', name: 'Carol', role: 'ops', prefix: 'C', mode: 'manual' }],
+    });
+    onOpenCb();
+    await tick();
+    expect(st.peers).toEqual({ peerC: { name: 'Carol', role: 'ops' } });
   });
 
   test('onLeft removes it', () => {

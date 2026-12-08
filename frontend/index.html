@@ -265,18 +265,23 @@
 </main>
 
 <script>
+// Names, roles and message text are written by anyone who can reach the relay,
+// so every value that reaches innerHTML goes through esc() first.
+function esc(v) {
+  return String(v ?? '').replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
+}
 function shortId(v) {
-  if (typeof v !== 'string' || v.length <= 10) return v ?? '';
-  return `<code title="${v}">${v.slice(0, 4)}...${v.slice(-4)}</code>`;
+  if (typeof v !== 'string' || v.length <= 10) return esc(v);
+  return `<code title="${esc(v)}">${esc(v.slice(0, 4))}...${esc(v.slice(-4))}</code>`;
 }
 function badge(v) {
   if (!v) return '';
-  return `<span class="badge badge-${v}">${v}</span>`;
+  return `<span class="badge badge-${esc(v)}">${esc(v)}</span>`;
 }
 function ts(v) {
   if (!v) return '';
   const d = typeof v === 'number' ? new Date(v * 1000) : new Date(v);
-  return isNaN(d) ? v : d.toLocaleString();
+  return isNaN(d) ? esc(v) : d.toLocaleString();
 }
 
 // Deterministic "cool name" per peer id, so the same person keeps the same
@@ -312,7 +317,7 @@ function roomSlot(peer) {
   return `<div class="slot">
     <button class="icon-btn" title="Exclude from room" onclick="removePeer('${peer.id}')">✕</button>
     <div class="avatar">${roleAvatar(peer)}<span class="status-dot${online ? ' online' : ''}"></span></div>
-    <div class="slot-name">${peer.name}</div>
+    <div class="slot-name">${esc(peer.name)}</div>
     <div class="slot-codename">${codename(peer.id)}</div>
     <div class="slot-id" title="${peer.id}">${peer.id.slice(0, 4)}&hellip;${peer.id.slice(-4)}</div>
   </div>`;
@@ -386,9 +391,9 @@ function table(rows, cols, labels, emptyText) {
       let v = r[c];
       if (v === null || v === undefined) return '<td></td>';
       const render = RENDER[c];
-      const out = render ? render(v) : String(v);
+      const out = render ? render(v) : esc(v);
       const wrap = c === 'text' ? ' wrap' : '';
-      return `<td class="${c}${wrap}">${out}</td>`;
+      return `<td class="${esc(c)}${wrap}">${out}</td>`;
     }).join('') + '</tr>'
   ).join('');
   return `<table>${head}${body}</table>`;

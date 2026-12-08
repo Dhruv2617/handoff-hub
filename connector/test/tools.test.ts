@@ -230,6 +230,7 @@ describe('buildTools', () => {
       peer_token: 'tok',
       prefix: 'P',
       view_token: 'vt3',
+      last_seq: 7,
       partner: { id: 'peerA', name: 'Dhruv', role: 'lead', prefix: 'D' },
       peers: [
         { id: 'peerA', name: 'Dhruv', role: 'lead', prefix: 'D' },
@@ -239,6 +240,7 @@ describe('buildTools', () => {
     const result = await call('pair_join', { code: 'ABCD-EFGH', name: 'Priya' });
     expect(result).toMatch(/^Joined room with Dhruv, Manish\.\nRoom page: \S+\/room\/p1\?as=vt3$/);
     expect(Object.keys(currentState!.peers).sort()).toEqual(['peerA', 'peerB']);
+    expect(currentState!.lastSeenSeq).toBe(7);
   });
 
   test('peer lists all roster members', async () => {

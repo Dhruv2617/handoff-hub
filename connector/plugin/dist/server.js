@@ -20758,7 +20758,7 @@ var RelayClient = class {
    * Subscribes to the SSE stream at /v1/stream, reconnecting with backoff
    * between 1s and 30s and resuming via Last-Event-ID on reconnect.
    */
-  stream(afterSeq, onMessage, onUnpaired, onPaired, onLeft) {
+  stream(afterSeq, onMessage, onUnpaired, onPaired, onLeft, onOpen) {
     let closed = false;
     let backoffMs = 1e3;
     const maxBackoffMs = 3e4;
@@ -20784,6 +20784,7 @@ var RelayClient = class {
           throw new Error(`stream_failed:${res.status}`);
         }
         backoffMs = 1e3;
+        onOpen?.();
         const reader = res.body.getReader();
         const decoder = new TextDecoder();
         let buffer = "";
@@ -21221,7 +21222,7 @@ Room page: ${url}`;
           viewUrl: url,
           mode: "manual",
           featureId: "default",
-          lastSeenSeq: 0,
+          lastSeenSeq: res.last_seq ?? 0,
           pending: {},
           waits: []
         };
@@ -21544,7 +21545,17 @@ function startChannel(deps) {
     const { [peerId]: _gone, ...rest } = state.peers;
     deps.save({ ...state, peers: rest });
   };
-  const handle = deps.client.stream(deps.getState().lastSeenSeq, onMessage, onUnpaired, onPaired, onLeft);
+  const onOpen = () => {
+    void deps.client.me().then((me) => {
+      const peers = {};
+      for (const p of me.peers) {
+        peers[p.id] = { name: p.name, role: p.role };
+      }
+      deps.save({ ...deps.getState(), peers });
+    }).catch(() => {
+    });
+  };
+  const handle = deps.client.stream(deps.getState().lastSeenSeq, onMessage, onUnpaired, onPaired, onLeft, onOpen);
   return {
     stop() {
       handle.close();

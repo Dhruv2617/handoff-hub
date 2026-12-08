@@ -134,7 +134,24 @@ export function startChannel(deps: ChannelDeps): { stop(): void } {
     const { [peerId]: _gone, ...rest } = state.peers;
     deps.save({ ...state, peers: rest });
   };
-  const handle = deps.client.stream(deps.getState().lastSeenSeq, onMessage, onUnpaired, onPaired, onLeft);
+  // Every (re)connect: pull the authoritative roster. 'paired'/'left' events
+  // only cover changes seen while connected, so after a sleep or reconnect the
+  // local roster could otherwise be stale.
+  const onOpen = (): void => {
+    void deps.client
+      .me()
+      .then((me) => {
+        const peers: SessionState['peers'] = {};
+        for (const p of me.peers) {
+          peers[p.id] = { name: p.name, role: p.role };
+        }
+        deps.save({ ...deps.getState(), peers });
+      })
+      .catch(() => {
+        // Best-effort; the event stream keeps the roster roughly current.
+      });
+  };
+  const handle = deps.client.stream(deps.getState().lastSeenSeq, onMessage, onUnpaired, onPaired, onLeft, onOpen);
 
   return {
     stop(): void {

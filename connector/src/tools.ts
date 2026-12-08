@@ -204,7 +204,7 @@ export function buildTools(deps: ToolDeps): Tool[] {
           viewUrl: url,
           mode: 'manual',
           featureId: 'default',
-          lastSeenSeq: 0,
+          lastSeenSeq: res.last_seq ?? 0,
           pending: {},
           waits: [],
         };

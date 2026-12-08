@@ -37,7 +37,7 @@ async function main(): Promise<void> {
   }
 
   const state = loadState(cwd, sessionId);
-  if (!state || Object.keys(state.peers).length === 0) {
+  if (!state || !state.pairingId) {
     return;
   }
 
@@ -69,6 +69,19 @@ async function main(): Promise<void> {
   try {
     const timeoutSeconds = Number(process.env.HANDOFF_HUB_POLL_TIMEOUT_SECONDS ?? '600') || 600;
     const client = new RelayClient(state.relayUrl, state.peerToken);
+    // Refresh the roster first (the fallback path has no event stream to keep
+    // it current); a failure just leaves the saved roster as it was.
+    try {
+      const me = await client.me();
+      const fresh = loadState(cwd, sessionId) ?? state;
+      const peers: typeof fresh.peers = {};
+      for (const p of me.peers) {
+        peers[p.id] = { name: p.name, role: p.role };
+      }
+      saveState(cwd, { ...fresh, peers }, sessionId);
+    } catch {
+      // keep the saved roster
+    }
     const messages = await client.wait(state.lastSeenSeq, timeoutSeconds);
 
     if (messages.length === 0) {

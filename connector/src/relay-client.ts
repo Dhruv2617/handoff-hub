@@ -120,6 +120,7 @@ export class RelayClient {
     peer_token: string;
     prefix: string;
     view_token: string;
+    last_seq: number;
     partner: { id: string; name: string; role: string; prefix: string };
     peers: { id: string; name: string; role: string; prefix: string }[];
   }> {
@@ -179,7 +180,8 @@ export class RelayClient {
     onMessage: (m: Message) => void,
     onUnpaired: () => void,
     onPaired?: (p: PeerPublic) => void,
-    onLeft?: (peerId: string) => void
+    onLeft?: (peerId: string) => void,
+    onOpen?: () => void
   ): { close(): void } {
     let closed = false;
     let backoffMs = 1000;
@@ -208,6 +210,7 @@ export class RelayClient {
           throw new Error(`stream_failed:${res.status}`);
         }
         backoffMs = 1000;
+        onOpen?.();
 
         const reader = res.body.getReader();
         const decoder = new TextDecoder();

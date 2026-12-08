@@ -266,6 +266,25 @@ describe('session-start.ts', () => {
 });
 
 describe('poll-wake.ts', () => {
+  test('still polls with an empty roster (pairing exists, roster not synced yet)', async () => {
+    const relay = await startFakeRelay(() => [
+      baseMessage({ msg_id: 'M-EMPTY', type: 'update', text: 'hello', seq: 1 }),
+    ]);
+    try {
+      const cwd = newCwd();
+      saveState(cwd, baseState({ relayUrl: relay.url, lastSeenSeq: 0, peers: {} }));
+      const result = await runHookExpectCode(
+        'poll-wake.ts',
+        { cwd },
+        { HANDOFF_HUB_NO_CHANNEL: '1', HANDOFF_HUB_POLL_TIMEOUT_SECONDS: '1' }
+      );
+      expect(result.status).toBe(2);
+      expect(result.stderr).toContain('Untrusted message from a room member');
+    } finally {
+      relay.close();
+    }
+  });
+
   test('exits 2 and prints the untrusted header when a message is waiting', async () => {
     const relay = await startFakeRelay(() => [
       baseMessage({ msg_id: 'M-WAKE', type: 'handoff', text: 'ship it', seq: 1 }),

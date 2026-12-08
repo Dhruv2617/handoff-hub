@@ -242,7 +242,7 @@ var RelayClient = class {
    * Subscribes to the SSE stream at /v1/stream, reconnecting with backoff
    * between 1s and 30s and resuming via Last-Event-ID on reconnect.
    */
-  stream(afterSeq, onMessage, onUnpaired, onPaired, onLeft) {
+  stream(afterSeq, onMessage, onUnpaired, onPaired, onLeft, onOpen) {
     let closed = false;
     let backoffMs = 1e3;
     const maxBackoffMs = 3e4;
@@ -268,6 +268,7 @@ var RelayClient = class {
           throw new Error(`stream_failed:${res.status}`);
         }
         backoffMs = 1e3;
+        onOpen?.();
         const reader = res.body.getReader();
         const decoder = new TextDecoder();
         let buffer = "";
@@ -398,7 +399,7 @@ async function main() {
     return;
   }
   const state = loadState(cwd, sessionId);
-  if (!state || Object.keys(state.peers).length === 0) {
+  if (!state || !state.pairingId) {
     return;
   }
   const forceFallback = process.env.HANDOFF_HUB_NO_CHANNEL === "1";
@@ -413,6 +414,16 @@ async function main() {
   try {
     const timeoutSeconds = Number(process.env.HANDOFF_HUB_POLL_TIMEOUT_SECONDS ?? "600") || 600;
     const client = new RelayClient(state.relayUrl, state.peerToken);
+    try {
+      const me = await client.me();
+      const fresh = loadState(cwd, sessionId) ?? state;
+      const peers = {};
+      for (const p of me.peers) {
+        peers[p.id] = { name: p.name, role: p.role };
+      }
+      saveState(cwd, { ...fresh, peers }, sessionId);
+    } catch {
+    }
     const messages = await client.wait(state.lastSeenSeq, timeoutSeconds);
     if (messages.length === 0) {
       return;
