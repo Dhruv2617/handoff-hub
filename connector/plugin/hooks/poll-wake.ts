@@ -88,7 +88,7 @@ async function main(): Promise<void> {
   }
 
   try {
-    const timeoutSeconds = Number(process.env.HANDOFF_HUB_POLL_TIMEOUT_SECONDS ?? '600') || 600;
+    const timeoutSeconds = Number(process.env.HANDOFF_HUB_POLL_TIMEOUT_SECONDS ?? '3600') || 3600;
     const client = new RelayClient(state.relayUrl, state.peerToken);
     // Refresh the roster first (the fallback path has no event stream to keep
     // it current); a failure just leaves the saved roster as it was.

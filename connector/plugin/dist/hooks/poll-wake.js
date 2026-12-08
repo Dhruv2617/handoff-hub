@@ -436,7 +436,7 @@ async function main() {
     return;
   }
   try {
-    const timeoutSeconds = Number(process.env.HANDOFF_HUB_POLL_TIMEOUT_SECONDS ?? "600") || 600;
+    const timeoutSeconds = Number(process.env.HANDOFF_HUB_POLL_TIMEOUT_SECONDS ?? "3600") || 3600;
     const client = new RelayClient(state.relayUrl, state.peerToken);
     try {
       const me = await client.me();
