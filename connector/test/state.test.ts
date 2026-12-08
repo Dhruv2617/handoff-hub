@@ -27,7 +27,7 @@ function sampleState(): SessionState {
     peerToken: 'tok-1',
     pairingId: 'pairing-1',
     prefix: 'D',
-    partner: { id: 'peer-2', name: 'Manish', role: 'frontend' },
+    peers: { 'peer-2': { name: 'Manish', role: 'frontend' } },
     mode: 'manual',
     featureId: 'FEAT-recs',
     lastSeenSeq: 0,

@@ -42,7 +42,7 @@ function baseState(overrides: Partial<SessionState> = {}): SessionState {
     peerToken: 'tok',
     pairingId: 'p1',
     prefix: 'D',
-    partner: { id: 'peerB', name: 'Manish', role: 'backend' },
+    peers: { peerB: { name: 'Manish', role: 'backend' } },
     mode: 'auto',
     featureId: 'f1',
     lastSeenSeq: 0,

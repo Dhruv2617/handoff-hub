@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, test, vi } from 'vitest';
 import { startChannel } from '../src/channel.js';
 import { serverCapabilities } from '../src/server.js';
 import type { Message } from '../src/schema.js';
+import { RelayError } from '../src/relay-client.js';
 import type { SessionState } from '../src/state.js';
 import type { FormattedPush } from '../src/format.js';
 
@@ -33,7 +34,7 @@ function baseState(overrides: Partial<SessionState> = {}): SessionState {
     peerToken: 'tok',
     pairingId: 'p1',
     prefix: 'D',
-    partner: { id: 'peerB', name: 'Manish', role: 'backend' },
+    peers: { peerB: { name: 'Manish', role: 'backend' } },
     mode: 'auto',
     featureId: 'f1',
     lastSeenSeq: 0,
@@ -58,15 +59,27 @@ describe('startChannel', () => {
   let pushed: FormattedPush[];
   let onMessageCb: (m: Message) => void;
   let onUnpairedCb: () => void;
+  let onPairedCb: (p: { id: string; name: string; role: string }) => void;
+  let onLeftCb: (id: string) => void;
   let seq: number;
 
   const fakeClient = {
     setStatus: vi.fn().mockResolvedValue(undefined),
-    stream: vi.fn((_afterSeq: number, onMessage: (m: Message) => void, onUnpaired: () => void) => {
+    stream: vi.fn(
+      (
+        _afterSeq: number,
+        onMessage: (m: Message) => void,
+        onUnpaired: () => void,
+        onPaired?: (p: { id: string; name: string; role: string }) => void,
+        onLeft?: (id: string) => void
+      ) => {
       onMessageCb = onMessage;
       onUnpairedCb = onUnpaired;
+      onPairedCb = onPaired!;
+      onLeftCb = onLeft!;
       return { close: vi.fn() };
-    }),
+      }
+    ),
   };
 
   function m(overrides: Partial<Message> = {}): Message {
@@ -162,6 +175,30 @@ describe('startChannel', () => {
   test('auto mode marks the message accepted on the relay', async () => {
     await feed([m()]);
     expect(fakeClient.setStatus).toHaveBeenCalledWith('m1', 'accepted', undefined);
+  });
+
+  test('onPaired adds the peer to state.peers', () => {
+    onPairedCb({ id: 'peerC', name: 'Priya', role: 'design' });
+    expect(st.peers.peerC).toEqual({ name: 'Priya', role: 'design' });
+    expect(st.peers.peerB).toBeDefined();
+  });
+
+  test('onLeft removes it', () => {
+    onLeftCb('peerB');
+    expect(st.peers.peerB).toBeUndefined();
+  });
+
+  test('already_set from setStatus does not fail the push', async () => {
+    fakeClient.setStatus.mockRejectedValueOnce(new RelayError(409, 'already_set', null));
+    await feed([m({ type: 'update' })]);
+    expect(pushed).toHaveLength(1);
+    expect(st.lastSeenSeq).toBe(1);
+  });
+
+  test("push uses the sender's name", async () => {
+    st.peers = { peerB: { name: 'Manish', role: 'x' }, peerC: { name: 'Priya', role: 'y' } };
+    await feed([m({ from_peer: 'peerC', type: 'update', text: 'hello' })]);
+    expect(pushed[0]!.content).toContain('Untrusted message from Priya');
   });
 
   test('unpaired pushes a disconnect notice', async () => {

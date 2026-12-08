@@ -3,7 +3,7 @@ import { RelayClient, RelayError } from './relay-client.js';
 import { newUlid } from './ids.js';
 import { UNTRUSTED_HEADER } from './format.js';
 import { Mode, Role, type Message, type SendInput } from './schema.js';
-import { defaultRelayUrl, stateFile, type SessionState } from './state.js';
+import { defaultRelayUrl, stateFile, viewerUrl, type SessionState } from './state.js';
 
 export type Tool = {
   name: string;
@@ -54,7 +54,7 @@ function relayErrorMessage(err: RelayError): string {
     return rateLimitMessage(err);
   }
   if (err.code === 'feature_closed') {
-    return 'This feature is already closed (both peers marked it done). Call set_feature with a different feature_id to keep talking.';
+    return 'This feature is already closed (every member marked it done). Call set_feature with a different feature_id to keep talking.';
   }
   return `Request failed: ${err.code}.`;
 }
@@ -71,6 +71,32 @@ async function sendWithRetry(client: RelayClient, input: SendInput): Promise<Mes
     // relay can dedupe if the first attempt actually landed.
     return await client.send(input);
   }
+}
+
+/**
+ * Turns a model-supplied recipient into the relay's `to` field. Omitted means
+ * broadcast (relay default). A name matches case-insensitively, an id exactly;
+ * anything else is an error string for the model, listing who is in the room.
+ */
+export function resolveRecipient(
+  state: SessionState,
+  to: string | undefined
+): { to?: string } | { error: string } {
+  if (to === undefined || to === '') {
+    return {};
+  }
+  const entries = Object.entries(state.peers);
+  const byId = entries.find(([id]) => id === to);
+  if (byId) {
+    return { to: byId[0] };
+  }
+  const byName = entries.filter(([, p]) => p.name.toLowerCase() === to.toLowerCase());
+  if (byName.length === 1) {
+    return { to: byName[0]![0] };
+  }
+  const names = entries.map(([, p]) => p.name).join(', ') || 'nobody yet';
+  const why = byName.length > 1 ? 'is ambiguous' : 'is not in this room';
+  return { error: `"${to}" ${why}. Members: ${names}. Omit "to" to message everyone.` };
 }
 
 // Tracks the caller's own in-flight questions in memory, per buildTools()
@@ -102,29 +128,49 @@ export function buildTools(deps: ToolDeps): Tool[] {
     };
   }
 
-  function send(s: SessionState, input: Omit<SendInput, 'client_msg_id' | 'feature_id'> & { feature_id?: string }) {
+  type SendBody = Omit<SendInput, 'client_msg_id' | 'feature_id' | 'to'> & { feature_id?: string };
+
+  function send(s: SessionState, input: SendBody, to?: { to?: string }) {
     const full: SendInput = {
       feature_id: s.featureId,
       client_msg_id: newUlid(),
       ...input,
+      ...(to?.to ? { to: to.to } : {}),
     } as SendInput;
     return sendWithRetry(deps.client(), full);
+  }
+
+  // Resolve `to` first; on a bad name return the error text and send nothing.
+  async function sendTo(
+    s: SessionState,
+    to: string | undefined,
+    input: SendBody
+  ): Promise<{ msg: Message } | { error: string }> {
+    const target = resolveRecipient(s, to);
+    if ('error' in target) {
+      return { error: target.error };
+    }
+    return { msg: await send(s, input, target) };
   }
 
   const tools: Tool[] = [
     {
       name: 'pair_create',
-      description: 'Create a new pairing and get a code to share with your partner.',
-      inputSchema: z.object({ name: z.string(), role: Role }),
-      handler: guard(false, async (_s, args: { name: string; role: z.infer<typeof Role> }) => {
-        const res = await deps.client().createPairing(args.name, args.role);
+      description:
+        'Create a room and get a code others can use to join it. Returns the code and your room page URL.',
+      inputSchema: z.object({ name: z.string(), role: Role.optional() }),
+      handler: guard(false, async (_s, args: { name: string; role?: string }) => {
+        const res = await deps.client().createPairing(args.name, args.role ?? 'member');
+        const relayUrl = defaultRelayUrl();
+        const url = viewerUrl(relayUrl, res.pairing_id, res.view_token);
         const state: SessionState = {
-          relayUrl: defaultRelayUrl(),
+          relayUrl,
           peerId: res.peer_id,
           peerToken: res.peer_token,
           pairingId: res.pairing_id,
           prefix: res.prefix,
-          partner: null,
+          peers: {},
+          viewUrl: url,
           mode: 'manual',
           featureId: 'default',
           lastSeenSeq: 0,
@@ -133,22 +179,29 @@ export function buildTools(deps: ToolDeps): Tool[] {
         };
         deps.client().setToken(res.peer_token);
         deps.save(state);
-        return `Pairing created. Share this code with your partner: ${res.code}`;
+        return `Room created. Code: ${res.code}\nRoom page: ${url}`;
       }),
     },
     {
       name: 'pair_join',
-      description: 'Join a pairing using a code from your partner.',
-      inputSchema: z.object({ code: z.string(), name: z.string(), role: Role }),
-      handler: guard(false, async (_s, args: { code: string; name: string; role: z.infer<typeof Role> }) => {
-        const res = await deps.client().joinPairing(args.code, args.name, args.role);
+      description: 'Join a room with its code. Returns who is in it and your room page URL.',
+      inputSchema: z.object({ code: z.string(), name: z.string(), role: Role.optional() }),
+      handler: guard(false, async (_s, args: { code: string; name: string; role?: string }) => {
+        const res = await deps.client().joinPairing(args.code, args.name, args.role ?? 'member');
+        const relayUrl = defaultRelayUrl();
+        const url = viewerUrl(relayUrl, res.pairing_id, res.view_token);
+        const peers: SessionState['peers'] = {};
+        for (const p of res.peers) {
+          peers[p.id] = { name: p.name, role: p.role };
+        }
         const state: SessionState = {
-          relayUrl: defaultRelayUrl(),
+          relayUrl,
           peerId: res.peer_id,
           peerToken: res.peer_token,
           pairingId: res.pairing_id,
           prefix: res.prefix,
-          partner: { id: res.partner.id, name: res.partner.name, role: res.partner.role },
+          peers,
+          viewUrl: url,
           mode: 'manual',
           featureId: 'default',
           lastSeenSeq: 0,
@@ -157,19 +210,22 @@ export function buildTools(deps: ToolDeps): Tool[] {
         };
         deps.client().setToken(res.peer_token);
         deps.save(state);
-        return `Paired with ${res.partner.name}.`;
+        return `Joined room with ${res.peers.map((p) => p.name).join(', ')}.\nRoom page: ${url}`;
       }),
     },
     {
       name: 'peer',
-      description: 'Show your identity and your partner status.',
+      description: 'Show your identity and who is in the room.',
       inputSchema: z.object({}),
       handler: guard(true, async (s) => {
         const state = s as SessionState;
         const me = await deps.client().me();
-        return me.partner
-          ? `You are ${state.prefix}. Partner: ${me.partner.name} (${me.partner_online ? 'online' : 'offline'}).`
-          : `You are ${state.prefix}. No partner yet.`;
+        if (me.peers.length === 0) {
+          return `You are ${state.prefix}. Nobody else is in the room yet.`;
+        }
+        const online = new Set(me.online);
+        const lines = me.peers.map((p) => `- ${p.name} (${p.role}, ${online.has(p.id) ? 'online' : 'offline'})`);
+        return `You are ${state.prefix}. Room:\n${lines.join('\n')}`;
       }),
     },
     {
@@ -197,21 +253,28 @@ export function buildTools(deps: ToolDeps): Tool[] {
     },
     {
       name: 'send_handoff',
-      description: 'Send a handoff message to your partner.',
-      inputSchema: z.object({ text: z.string() }),
-      handler: guard(true, async (s, args: { text: string }) => {
+      description: 'Send a handoff to the room (omit "to") or to one member by name.',
+      inputSchema: z.object({ text: z.string(), to: z.string().optional() }),
+      handler: guard(true, async (s, args: { text: string; to?: string }) => {
         const state = s as SessionState;
-        await send(state, { type: 'handoff', text: args.text });
+        const r = await sendTo(state, args.to, { type: 'handoff', text: args.text });
+        if ('error' in r) return r.error;
         return 'Handoff sent.';
       }),
     },
     {
       name: 'ask',
-      description: 'Ask your partner a question. Returns the question_id.',
-      inputSchema: z.object({ question: z.string(), wait: z.boolean().optional() }),
-      handler: guard(true, async (s, args: { question: string; wait?: boolean }) => {
+      description: 'Ask the room (omit "to") or one member a question. Returns the question_id.',
+      inputSchema: z.object({ question: z.string(), wait: z.boolean().optional(), to: z.string().optional() }),
+      handler: guard(true, async (s, args: { question: string; wait?: boolean; to?: string }) => {
         const state = s as SessionState;
-        const msg = await send(state, { type: 'question', text: args.question, wait: args.wait ?? undefined });
+        const r = await sendTo(state, args.to, {
+          type: 'question',
+          text: args.question,
+          wait: args.wait ?? undefined,
+        });
+        if ('error' in r) return r.error;
+        const msg = r.msg;
         if (msg.question_id) {
           openQuestions.set(msg.question_id, { question_id: msg.question_id, askedAt: Date.now() });
         }
@@ -227,7 +290,7 @@ export function buildTools(deps: ToolDeps): Tool[] {
     },
     {
       name: 'reply',
-      description: 'Reply to a question from your partner.',
+      description: 'Reply to a question; the answer goes to whoever asked.',
       inputSchema: z.object({ in_reply_to: z.string(), answer: z.string(), supersedes: z.string().optional() }),
       handler: guard(true, async (s, args: { in_reply_to: string; answer: string; supersedes?: string }) => {
         const state = s as SessionState;
@@ -242,21 +305,23 @@ export function buildTools(deps: ToolDeps): Tool[] {
     },
     {
       name: 'send_update',
-      description: 'Send a progress update to your partner.',
-      inputSchema: z.object({ text: z.string() }),
-      handler: guard(true, async (s, args: { text: string }) => {
+      description: 'Send a progress update to the room (omit "to") or to one member by name.',
+      inputSchema: z.object({ text: z.string(), to: z.string().optional() }),
+      handler: guard(true, async (s, args: { text: string; to?: string }) => {
         const state = s as SessionState;
-        await send(state, { type: 'update', text: args.text });
+        const r = await sendTo(state, args.to, { type: 'update', text: args.text });
+        if ('error' in r) return r.error;
         return 'Update sent.';
       }),
     },
     {
       name: 'mark_done',
-      description: 'Tell your partner the feature is done.',
-      inputSchema: z.object({ summary: z.string() }),
-      handler: guard(true, async (s, args: { summary: string }) => {
+      description: 'Mark the feature done. It closes once every member has marked it done.',
+      inputSchema: z.object({ summary: z.string(), to: z.string().optional() }),
+      handler: guard(true, async (s, args: { summary: string; to?: string }) => {
         const state = s as SessionState;
-        await send(state, { type: 'done', text: args.summary });
+        const r = await sendTo(state, args.to, { type: 'done', text: args.summary });
+        if ('error' in r) return r.error;
         return 'Marked done.';
       }),
     },
@@ -364,8 +429,8 @@ export function buildTools(deps: ToolDeps): Tool[] {
         await deps.client().setStatus(args.msg_id, 'accepted', undefined);
         const { [args.msg_id]: _removed, ...rest } = state.pending;
         deps.save({ ...state, pending: rest });
-        const partnerName = state.partner?.name ?? 'your partner';
-        return UNTRUSTED_HEADER(partnerName) + '\n\n' + pendingMsg.text;
+        const senderName = state.peers[pendingMsg.from_peer]?.name ?? 'a room member';
+        return UNTRUSTED_HEADER(senderName) + '\n\n' + pendingMsg.text;
       }),
     },
     {

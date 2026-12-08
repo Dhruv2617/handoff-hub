@@ -1,5 +1,5 @@
-import type { RelayClient } from './relay-client.js';
-import type { Message, Role } from './schema.js';
+import { RelayError, type RelayClient } from './relay-client.js';
+import type { Message } from './schema.js';
 import type { SessionState } from './state.js';
 import { formatPush, needsAcceptGate, type FormattedPush } from './format.js';
 
@@ -56,7 +56,15 @@ export function startChannel(deps: ChannelDeps): { stop(): void } {
     if (state.mode === 'manual' && needsAcceptGate(msg.type)) {
       pending = { ...pending, [msg.msg_id]: msg };
     } else {
-      await deps.client.setStatus(msg.msg_id, 'accepted', undefined);
+      try {
+        await deps.client.setStatus(msg.msg_id, 'accepted', undefined);
+      } catch (e) {
+        // A broadcast can be accepted by several members; the relay answers
+        // later ones with already_set. That is not a delivery failure.
+        if (!(e instanceof RelayError && e.code === 'already_set')) {
+          throw e;
+        }
+      }
     }
 
     let resumeIds: string[] | undefined;
@@ -86,7 +94,7 @@ export function startChannel(deps: ChannelDeps): { stop(): void } {
       waits = remaining;
     }
 
-    const partnerName = state.partner?.name ?? 'your partner';
+    const partnerName = state.peers[msg.from_peer]?.name ?? 'a room member';
     const formatted = formatPush(msg, { mode: state.mode, partnerName, resumeIds });
 
     // Push before persisting lastSeenSeq/pending/waits: if push throws, the
@@ -107,22 +115,26 @@ export function startChannel(deps: ChannelDeps): { stop(): void } {
     void deps.push({ content: 'Your partner disconnected (unpaired).', meta: {} });
   };
 
-  // I6: the pairing creator's SessionState.partner is never filled in by
-  // pair_create (there is no partner yet at that point) and nothing else
-  // used to update it once one joined. The relay's SSE stream now emits a
-  // dedicated 'paired' event the first time it discovers a partner for a
-  // peer that didn't have one at connect time (see app.py's stream_route);
-  // persist it here so inbox/session-start/poll-wake and any "your partner"
-  // text all see the right name afterwards.
-  const onPaired = (partner: { id: string; name: string; role: Role }): void => {
+  // The relay's SSE stream emits 'paired' for every member that appears after
+  // this stream opened and 'left' for every member that goes away; mirror both
+  // into the persisted roster so names resolve for pushes, inbox and hooks.
+  const onPaired = (peer: { id: string; name: string; role: string }): void => {
     const state = deps.getState();
-    if (state.partner && state.partner.id === partner.id && state.partner.name === partner.name && state.partner.role === partner.role) {
+    const known = state.peers[peer.id];
+    if (known && known.name === peer.name && known.role === peer.role) {
       return;
     }
-    deps.save({ ...state, partner: { id: partner.id, name: partner.name, role: partner.role } });
+    deps.save({ ...state, peers: { ...state.peers, [peer.id]: { name: peer.name, role: peer.role } } });
   };
-
-  const handle = deps.client.stream(deps.getState().lastSeenSeq, onMessage, onUnpaired, onPaired);
+  const onLeft = (peerId: string): void => {
+    const state = deps.getState();
+    if (!(peerId in state.peers)) {
+      return;
+    }
+    const { [peerId]: _gone, ...rest } = state.peers;
+    deps.save({ ...state, peers: rest });
+  };
+  const handle = deps.client.stream(deps.getState().lastSeenSeq, onMessage, onUnpaired, onPaired, onLeft);
 
   return {
     stop(): void {

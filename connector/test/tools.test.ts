@@ -32,7 +32,7 @@ function baseState(overrides: Partial<SessionState> = {}): SessionState {
     peerToken: 'tok',
     pairingId: 'p1',
     prefix: 'D',
-    partner: { id: 'peerB', name: 'Manish', role: 'backend' },
+    peers: { peerB: { name: 'Manish', role: 'backend' } },
     mode: 'auto',
     featureId: 'f1',
     lastSeenSeq: 0,
@@ -143,6 +143,8 @@ describe('buildTools', () => {
       peer: { id: 'peerA', name: 'D', role: 'frontend', prefix: 'D', mode: 'auto' },
       partner: { id: 'peerB', name: 'Manish', role: 'backend', prefix: 'M', mode: 'auto' },
       partner_online: true,
+      peers: [{ id: 'peerB', name: 'Manish', role: 'backend', prefix: 'M', mode: 'auto' }],
+      online: ['peerB'],
     });
     tools = buildTools(deps);
   });
@@ -196,10 +198,80 @@ describe('buildTools', () => {
       peer_id: 'peerA',
       peer_token: 'tok',
       prefix: 'D',
+      view_token: 'vt1',
     });
     const result = await call('pair_create', { name: 'D', role: 'frontend' });
     expect(result).toContain('ABCD-EFGH');
     expect(currentState).not.toBeNull();
+  });
+
+  test('pair_create returns code and room URL', async () => {
+    currentState = null;
+    fakeClient.createPairing.mockResolvedValue({
+      pairing_id: 'p1',
+      code: 'ABCD-EFGH',
+      expires_at: 0,
+      peer_id: 'peerA',
+      peer_token: 'tok',
+      prefix: 'D',
+      view_token: 'vt1',
+    });
+    const result = await call('pair_create', { name: 'D' });
+    expect(fakeClient.createPairing).toHaveBeenCalledWith('D', 'member');
+    expect(result).toMatch(/^Room created\. Code: ABCD-EFGH\nRoom page: https?:\/\/\S+\/room\/p1\?as=vt1$/);
+    expect(currentState!.viewUrl).toContain('/room/p1?as=vt1');
+  });
+
+  test('pair_join returns names and room URL', async () => {
+    currentState = null;
+    fakeClient.joinPairing.mockResolvedValue({
+      pairing_id: 'p1',
+      peer_id: 'peerC',
+      peer_token: 'tok',
+      prefix: 'P',
+      view_token: 'vt3',
+      partner: { id: 'peerA', name: 'Dhruv', role: 'lead', prefix: 'D' },
+      peers: [
+        { id: 'peerA', name: 'Dhruv', role: 'lead', prefix: 'D' },
+        { id: 'peerB', name: 'Manish', role: 'x', prefix: 'M' },
+      ],
+    });
+    const result = await call('pair_join', { code: 'ABCD-EFGH', name: 'Priya' });
+    expect(result).toMatch(/^Joined room with Dhruv, Manish\.\nRoom page: \S+\/room\/p1\?as=vt3$/);
+    expect(Object.keys(currentState!.peers).sort()).toEqual(['peerA', 'peerB']);
+  });
+
+  test('peer lists all roster members', async () => {
+    fakeClient.me.mockResolvedValue({
+      peer: { id: 'peerA', name: 'D', role: 'r', prefix: 'D', mode: 'auto' },
+      partner: null,
+      partner_online: false,
+      peers: [
+        { id: 'peerB', name: 'Manish', role: 'frontend', prefix: 'M', mode: 'auto' },
+        { id: 'peerC', name: 'Priya', role: 'design', prefix: 'P', mode: 'auto' },
+      ],
+      online: ['peerB'],
+    });
+    const result = await call('peer', {});
+    expect(result).toContain('Manish (frontend, online)');
+    expect(result).toContain('Priya (design, offline)');
+  });
+
+  test('send_handoff without to sends no to field', async () => {
+    await call('send_handoff', { text: 'go' });
+    expect(fakeClient.send.mock.calls[0][0]).not.toHaveProperty('to');
+  });
+
+  test('send_handoff to "manish" resolves case-insensitively to the peer id', async () => {
+    await call('send_handoff', { text: 'go', to: 'manish' });
+    expect(fakeClient.send.mock.calls[0][0].to).toBe('peerB');
+  });
+
+  test('unknown recipient returns an error listing names and does not call send', async () => {
+    const result = await call('send_update', { text: 'hi', to: 'nobody' });
+    expect(result).toContain('nobody');
+    expect(result).toContain('Manish');
+    expect(fakeClient.send).not.toHaveBeenCalled();
   });
 
   test('accept_message returns untrusted-wrapped text and clears pending', async () => {
