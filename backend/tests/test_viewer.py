@@ -1,0 +1,123 @@
+import importlib.util
+from pathlib import Path
+
+import pytest
+
+from hh_relay.db import open_db
+from hh_relay.store import Store
+
+VIEW_PY = Path(__file__).resolve().parents[2] / "frontend" / "view.py"
+
+
+@pytest.fixture
+def view():
+    spec = importlib.util.spec_from_file_location("hh_view", VIEW_PY)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.fixture
+def conn():
+    c = open_db(":memory:")
+    yield c
+    c.close()
+
+
+@pytest.fixture
+def two_rooms(conn):
+    store = Store(conn)
+    a = store.create_pairing("Dhruv", "lead")
+    store.join_pairing(a["code"], "Manish", "x")
+    b = store.create_pairing("Other", "y")
+    return a, b
+
+
+def test_resolve_view_token_returns_peer_for_correct_pairing(view, conn, two_rooms):
+    a, _ = two_rooms
+    got = view.resolve_view_token(conn, a["pairing_id"], a["view_token"])
+    assert got == {"peer_id": a["peer_id"], "name": "Dhruv"}
+
+
+def test_resolve_view_token_rejects_token_from_another_pairing(view, conn, two_rooms):
+    a, b = two_rooms
+    assert view.resolve_view_token(conn, a["pairing_id"], b["view_token"]) is None
+    assert view.resolve_view_token(conn, a["pairing_id"], "garbage") is None
+
+
+def test_send_proxy_returns_403_for_bad_token(view, conn, two_rooms, monkeypatch):
+    a, _ = two_rooms
+    monkeypatch.setattr(view, "ADMIN_TOKEN", "adm")
+    calls = []
+    status, body = view.handle_send(
+        a["pairing_id"], {"as": "nope", "to": "*", "text": "hi"}, conn, lambda *x: calls.append(x)
+    )
+    assert (status, body) == (403, {"error": "bad_view_token"})
+    assert calls == []
+
+
+def test_send_proxy_503_without_admin_token(view, conn, two_rooms, monkeypatch):
+    a, _ = two_rooms
+    monkeypatch.setattr(view, "ADMIN_TOKEN", None)
+    status, body = view.handle_send(
+        a["pairing_id"], {"as": a["view_token"], "text": "hi"}, conn, lambda *x: (201, {})
+    )
+    assert (status, body) == (503, {"error": "admin_disabled"})
+
+
+def test_send_proxy_forwards_admin_header_and_body_with_generated_client_msg_id(
+    view, conn, two_rooms, monkeypatch
+):
+    a, _ = two_rooms
+    monkeypatch.setattr(view, "ADMIN_TOKEN", "adm")
+    monkeypatch.setattr(view, "RELAY_URL", "http://relay.test")
+    seen = {}
+
+    def fake_post(url, headers, body):
+        seen.update(url=url, headers=headers, body=body)
+        return 201, {"msg_id": "m1"}
+
+    status, body = view.handle_send(
+        a["pairing_id"],
+        {"as": a["view_token"], "to": "PEER9", "text": "ping", "type": "handoff"},
+        conn,
+        fake_post,
+    )
+    assert (status, body) == (201, {"msg_id": "m1"})
+    assert seen["url"] == f"http://relay.test/v1/rooms/{a['pairing_id']}/peers/{a['peer_id']}/send"
+    assert seen["headers"]["X-Admin-Token"] == "adm"
+    assert seen["body"]["type"] == "handoff"
+    assert seen["body"]["feature_id"] == "room"
+    assert seen["body"]["text"] == "ping"
+    assert seen["body"]["to"] == "PEER9"
+    assert len(seen["body"]["client_msg_id"]) >= 20
+
+
+def test_send_proxy_defaults_type_and_omits_to_for_everyone(view, conn, two_rooms, monkeypatch):
+    a, _ = two_rooms
+    monkeypatch.setattr(view, "ADMIN_TOKEN", "adm")
+    seen = {}
+    view.handle_send(
+        a["pairing_id"],
+        {"as": a["view_token"], "to": "*", "text": "hello"},
+        conn,
+        lambda url, headers, body: seen.update(body=body) or (201, {}),
+    )
+    assert seen["body"]["type"] == "update"
+    assert "to" not in seen["body"]
+
+
+def test_send_proxy_rejects_unsupported_type(view, conn, two_rooms, monkeypatch):
+    a, _ = two_rooms
+    monkeypatch.setattr(view, "ADMIN_TOKEN", "adm")
+    status, body = view.handle_send(
+        a["pairing_id"],
+        {"as": a["view_token"], "text": "x", "type": "done"},
+        conn,
+        lambda *x: (201, {}),
+    )
+    assert status == 400 and body == {"error": "bad_type"}
+
+
+def test_public_relay_url_defaults_to_relay_url(view):
+    assert view.PUBLIC_RELAY_URL == view.RELAY_URL

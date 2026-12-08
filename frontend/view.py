@@ -15,11 +15,13 @@ deletes -- acceptable for a dev-only, not-publicly-linked viewer, but
 worth knowing if that assumption changes.
 """
 
+import hashlib
 import json
 import os
 import sqlite3
 import urllib.error
 import urllib.request
+import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -27,7 +29,77 @@ DB_PATH = os.environ.get("HH_DB_PATH", str(Path(__file__).resolve().parent.paren
 PORT = int(os.environ.get("HH_VIEW_PORT", "8788"))
 RELAY_URL = os.environ.get("HH_RELAY_URL", "http://localhost:8787")
 ADMIN_TOKEN = os.environ.get("HH_ADMIN_TOKEN")
-INDEX_HTML = Path(__file__).resolve().parent / "index.html"
+# The relay URL the *browser* should use for the room's live SSE stream. The
+# server-side RELAY_URL may be an internal address (localhost inside the
+# container); the public one is what a visitor's browser can actually reach.
+PUBLIC_RELAY_URL = os.environ.get("HH_PUBLIC_RELAY_URL", RELAY_URL)
+HERE = Path(__file__).resolve().parent
+INDEX_HTML = HERE / "index.html"
+ROOM_HTML = HERE / "room.html"
+STATIC_FILES = {"/room-logic.js": ("room-logic.js", "application/javascript")}
+SEND_TYPES = ("update", "handoff", "question")
+
+
+def resolve_view_token(conn, pairing_id: str, view_token: str) -> dict | None:
+    """Map a room-page view token to the peer it speaks as, or None.
+
+    The token must belong to *this* pairing: a valid token from another room
+    resolves to nothing.
+    """
+    if not view_token:
+        return None
+    digest = hashlib.sha256(view_token.encode()).hexdigest()
+    row = conn.execute(
+        "SELECT id, name FROM peers WHERE view_token_hash = ? AND pairing_id = ?",
+        (digest, pairing_id),
+    ).fetchone()
+    if row is None:
+        return None
+    return {"peer_id": row[0], "name": row[1]}
+
+
+def post_json(url: str, headers: dict, body: dict) -> tuple[int, dict]:
+    """POST JSON, returning (status, parsed body) for any HTTP status."""
+    req = urllib.request.Request(
+        url,
+        data=json.dumps(body).encode(),
+        method="POST",
+        headers={"Content-Type": "application/json", **headers},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            return resp.status, json.loads(resp.read() or b"{}")
+    except urllib.error.HTTPError as exc:
+        try:
+            return exc.code, json.loads(exc.read() or b"{}")
+        except ValueError:
+            return exc.code, {"error": "relay_rejected"}
+    except urllib.error.URLError as exc:
+        return 502, {"error": "relay_unreachable", "detail": str(exc.reason)}
+
+
+def handle_send(pairing_id: str, payload: dict, conn, post_fn) -> tuple[int, dict]:
+    """Core of POST /api/room/<id>/send: send a message as the member who owns
+    the page's view token. Returns (status, body); no sockets of its own."""
+    peer = resolve_view_token(conn, pairing_id, str(payload.get("as", "")))
+    if peer is None:
+        return 403, {"error": "bad_view_token"}
+    if not ADMIN_TOKEN:
+        return 503, {"error": "admin_disabled"}
+    msg_type = payload.get("type") or "update"
+    if msg_type not in SEND_TYPES:
+        return 400, {"error": "bad_type"}
+    body = {
+        "type": msg_type,
+        "feature_id": "room",
+        "text": payload.get("text", ""),
+        "client_msg_id": uuid.uuid4().hex,
+    }
+    to = payload.get("to")
+    if to and to != "*":
+        body["to"] = to
+    url = f"{RELAY_URL}/v1/rooms/{pairing_id}/peers/{peer['peer_id']}/send"
+    return post_fn(url, {"X-Admin-Token": ADMIN_TOKEN}, body)
 
 
 def fetch_state() -> dict:
@@ -79,16 +151,58 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         if self.path in ("/", "/index.html"):
-            body = INDEX_HTML.read_bytes()
-            self.send_response(200)
-            self.send_header("Content-Type", "text/html")
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
+            self._file_response(INDEX_HTML, "text/html")
             return
-
+        path_only = self.path.split("?", 1)[0]
+        if path_only == "/api/config":
+            self._json_response(200, {"relay_url": PUBLIC_RELAY_URL})
+            return
+        parts = path_only.strip("/").split("/")
+        if len(parts) == 2 and parts[0] == "room":
+            self._file_response(ROOM_HTML, "text/html")
+            return
+        if path_only in STATIC_FILES:
+            name, ctype = STATIC_FILES[path_only]
+            self._file_response(HERE / name, ctype)
+            return
         self.send_response(404)
         self.end_headers()
+
+    def do_POST(self):
+        # /api/room/<pairing_id>/send -> relay POST /v1/rooms/<id>/peers/<peer>/send
+        parts = self.path.split("?", 1)[0].strip("/").split("/")
+        if len(parts) == 4 and parts[:2] == ["api", "room"] and parts[3] == "send":
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                payload = json.loads(self.rfile.read(length) or b"{}")
+                if not isinstance(payload, dict):
+                    raise ValueError("not an object")
+            except ValueError:
+                self._json_response(400, {"error": "schema_invalid"})
+                return
+            conn = sqlite3.connect(f"file:{DB_PATH}?mode=ro", uri=True)
+            try:
+                status, body = handle_send(parts[2], payload, conn, post_json)
+            except sqlite3.OperationalError as exc:
+                status, body = 503, {"error": str(exc)}
+            finally:
+                conn.close()
+            self._json_response(status, body)
+            return
+        self.send_response(404)
+        self.end_headers()
+
+    def _file_response(self, path: Path, content_type: str) -> None:
+        if not path.exists():
+            self.send_response(404)
+            self.end_headers()
+            return
+        body = path.read_bytes()
+        self.send_response(200)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
 
     def do_DELETE(self):
         # /api/admin/pairings/<id> -> relay DELETE /v1/admin/pairings/<id>
