@@ -1,4 +1,4 @@
-import type { Message, Mode, Role, SendInput } from './schema.js';
+import type { Message, Mode, SendInput } from './schema.js';
 
 export class RelayError extends Error {
   constructor(
@@ -14,7 +14,7 @@ export class RelayError extends Error {
 export type PeerPublic = {
   id: string;
   name: string;
-  role: Role;
+  role: string;
   prefix: string;
   mode: Mode;
 };
@@ -23,6 +23,8 @@ export type MeResponse = {
   peer: PeerPublic;
   partner: PeerPublic | null;
   partner_online: boolean;
+  peers: PeerPublic[];
+  online: string[];
 };
 
 function assertSecureUrl(url: string): void {
@@ -95,7 +97,7 @@ export class RelayClient {
 
   async createPairing(
     name: string,
-    role: Role
+    role: string
   ): Promise<{
     pairing_id: string;
     code: string;
@@ -103,6 +105,7 @@ export class RelayClient {
     peer_id: string;
     peer_token: string;
     prefix: string;
+    view_token: string;
   }> {
     return this.request('POST', '/v1/pairings', { body: { name, role }, auth: false });
   }
@@ -110,13 +113,15 @@ export class RelayClient {
   async joinPairing(
     code: string,
     name: string,
-    role: Role
+    role: string
   ): Promise<{
     pairing_id: string;
     peer_id: string;
     peer_token: string;
     prefix: string;
-    partner: { id: string; name: string; role: Role; prefix: string };
+    view_token: string;
+    partner: { id: string; name: string; role: string; prefix: string };
+    peers: { id: string; name: string; role: string; prefix: string }[];
   }> {
     return this.request('POST', '/v1/pairings/join', { body: { code, name, role }, auth: false });
   }
@@ -173,7 +178,8 @@ export class RelayClient {
     afterSeq: number,
     onMessage: (m: Message) => void,
     onUnpaired: () => void,
-    onPaired?: (p: PeerPublic) => void
+    onPaired?: (p: PeerPublic) => void,
+    onLeft?: (peerId: string) => void
   ): { close(): void } {
     let closed = false;
     let backoffMs = 1000;
@@ -221,6 +227,10 @@ export class RelayClient {
           } else if (eventName === 'paired') {
             if (onPaired && data.length > 0) {
               onPaired(JSON.parse(data) as PeerPublic);
+            }
+          } else if (eventName === 'left') {
+            if (onLeft && data.length > 0) {
+              onLeft(data);
             }
           } else if (eventName === 'message' && data.length > 0) {
             const parsed = JSON.parse(data) as Message;

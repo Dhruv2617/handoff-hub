@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import type { Message, Mode, Role } from './schema.js';
+import type { Message, Mode } from './schema.js';
 
 export type SessionState = {
   relayUrl: string;
@@ -10,7 +10,10 @@ export type SessionState = {
   peerToken: string;
   pairingId: string;
   prefix: string;
-  partner: { id: string; name: string; role: Role } | null;
+  // Everyone else in the room, keyed by peer id. Roles are free-form.
+  peers: Record<string, { name: string; role: string }>;
+  // This session's own room page URL (carries its view token).
+  viewUrl?: string;
   mode: Mode;
   featureId: string;
   lastSeenSeq: number;
@@ -83,6 +86,33 @@ function legacyStateFile(cwd: string): string {
   return stateFile(cwd);
 }
 
+// A pre-rooms state file stores a single `partner`; fold it into `peers`.
+function normaliseState(parsed: Record<string, unknown>): SessionState {
+  const { partner, ...rest } = parsed as { partner?: { id: string; name: string; role: string } | null };
+  const peers = (rest as { peers?: SessionState['peers'] }).peers ?? {};
+  if (partner && !(partner.id in peers)) {
+    peers[partner.id] = { name: partner.name, role: partner.role };
+  }
+  return { ...rest, peers } as unknown as SessionState;
+}
+
+/**
+ * The room page URL for one member: the viewer origin (HANDOFF_HUB_VIEWER_URL
+ * if set, else the relay's origin on port 8788) + /room/<pairing>?as=<token>.
+ */
+export function viewerUrl(relayUrl: string, pairingId: string, viewToken: string): string {
+  const override = process.env.HANDOFF_HUB_VIEWER_URL;
+  let base: string;
+  if (override) {
+    base = override.replace(/\/+$/, '');
+  } else {
+    const u = new URL(relayUrl);
+    u.port = '8788';
+    base = u.origin;
+  }
+  return `${base}/room/${encodeURIComponent(pairingId)}?as=${encodeURIComponent(viewToken)}`;
+}
+
 function readStateFile(file: string): SessionState | null {
   if (!existsSync(file)) {
     return null;
@@ -94,7 +124,7 @@ function readStateFile(file: string): SessionState | null {
   // instead: the user re-pairs, same as a fresh install.
   try {
     const raw = readFileSync(file, 'utf8');
-    return JSON.parse(raw) as SessionState;
+    return normaliseState(JSON.parse(raw));
   } catch {
     return null;
   }

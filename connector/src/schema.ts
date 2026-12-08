@@ -6,7 +6,7 @@ export type MessageType = z.infer<typeof MessageType>;
 export const Mode = z.enum(['manual', 'auto']);
 export type Mode = z.infer<typeof Mode>;
 
-export const Role = z.enum(['backend', 'frontend', 'other']);
+export const Role = z.string().max(40);
 export type Role = z.infer<typeof Role>;
 
 // Mirrors backend/src/hh_relay/schema.py SendInput exactly: same fields,
@@ -20,6 +20,7 @@ export const SendInput = z
       .max(64)
       .regex(/^[A-Za-z0-9._-]+$/),
     text: z.string().min(1).max(32000),
+    to: z.string().nullish(),
     in_reply_to: z.string().nullish(),
     wait: z.boolean().nullish(),
     supersedes: z.string().nullish(),
