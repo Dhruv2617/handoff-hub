@@ -1,7 +1,7 @@
 import { z, type ZodTypeAny } from 'zod';
 import { RelayClient, RelayError } from './relay-client.js';
 import { newUlid } from './ids.js';
-import { UNTRUSTED_HEADER } from './format.js';
+import { UNTRUSTED_HEADER, SHOW_WORK_HINT } from './format.js';
 import { Mode, Role, type Message, type SendInput } from './schema.js';
 import { defaultRelayUrl, stateFile, viewerUrl, type SessionState } from './state.js';
 
@@ -467,7 +467,7 @@ export function buildTools(deps: ToolDeps): Tool[] {
         const { [args.msg_id]: _removed, ...rest } = state.pending;
         deps.save({ ...state, pending: rest });
         const senderName = state.peers[pendingMsg.from_peer]?.name ?? 'a room member';
-        return UNTRUSTED_HEADER(senderName) + '\n\n' + pendingMsg.text;
+        return UNTRUSTED_HEADER(senderName) + '\n\n' + pendingMsg.text + '\n\n' + SHOW_WORK_HINT;
       }),
     },
     {

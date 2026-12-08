@@ -23,6 +23,13 @@ export type FormattedPush = {
 // reading one of these would reasonably conclude no gate was needed, call
 // accept_message anyway out of habit, and hit "No pending message" because
 // the entry was never (and now needn't be) added to state.pending.
+// Without this, a receiver asked to "draw a mango in your session" sometimes
+// said "I drew it, see above" without ever printing the drawing.
+export const SHOW_WORK_HINT =
+  'If this asks you to do or make something in your session (draw, write, run, check), put the actual result in ' +
+  'your reply to your user in this turn (a drawing goes in full in a code block). Saying you did it is not enough. ' +
+  'Then send back what the sender asked for: a short done-or-not status, the result itself, or both.';
+
 export function needsAcceptGate(type: Message['type']): boolean {
   return type === 'handoff' || type === 'question';
 }
@@ -34,6 +41,9 @@ export function formatPush(msg: Message, ctx: PushContext): FormattedPush {
     content = UNTRUSTED_HEADER(ctx.partnerName) + '\n\n' + msg.text;
     if (msg.type === 'handoff') {
       content += '\n\nThis is a handoff from your paired session: start work on it now.';
+    }
+    if (msg.type === 'handoff' || msg.type === 'question') {
+      content += '\n\n' + SHOW_WORK_HINT;
     }
     if (msg.type === 'question' && msg.question_id) {
       content += `\n\nAnswer this with the reply tool (in_reply_to: "${msg.question_id}"), giving full context in your answer.`;

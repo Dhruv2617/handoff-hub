@@ -311,6 +311,7 @@ describe('buildTools', () => {
     const result = await call('accept_message', { msg_id: ids[0] });
     expect(result).toContain('the payload');
     expect(result).toContain('Untrusted message');
+    expect(result).toContain('put the actual result in your reply');
     expect(state().pending[ids[0]]).toBeUndefined();
     expect(fakeClient.setStatus).toHaveBeenCalledWith(ids[0], 'accepted', undefined);
   });

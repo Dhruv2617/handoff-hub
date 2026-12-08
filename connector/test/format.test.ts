@@ -131,3 +131,14 @@ describe('manual gate wording', () => {
     expect(p.content).toContain('Do not ask the user in chat first');
   });
 });
+
+describe('show-the-work hint', () => {
+  test('auto-mode handoff tells Claude to put the actual result in its reply, not just claim it', () => {
+    const p = formatPush(msg({ type: 'handoff', text: 'draw a mango' }), { mode: 'auto', partnerName: 'Eager Otter' });
+    expect(p.content).toContain('put the actual result in your reply');
+  });
+  test('updates carry no hint', () => {
+    const p = formatPush(msg({ type: 'update', text: 'fyi' }), { mode: 'auto', partnerName: 'Eager Otter' });
+    expect(p.content).not.toContain('put the actual result');
+  });
+});
