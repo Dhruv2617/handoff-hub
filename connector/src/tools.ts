@@ -108,7 +108,7 @@ type OpenQuestion = { question_id: string; askedAt: number };
 // Receivers are other AI sessions with none of your context; the text you send is
 // all they get. Shown in the descriptions of every tool that sends a message.
 const SELF_CONTAINED =
-  'Write the text so the receiving AI session can act on it with no other context: say who you are and what you are working on, give the background, the exact request, and how to answer.';
+  'The receiver is another AI session with none of your context, and the room already shows your name, so do not introduce yourself or name the room. Begin with one sentence stating the request or result (inbox views show only the start), then explain in full detail so the receiver knows exactly what to do: the background and goal, the repo, files and constraints involved, what you already tried or decided, the exact steps or output you want, and how to answer.';
 
 const ADJECTIVES = ['Amber', 'Brisk', 'Calm', 'Dapper', 'Eager', 'Fuzzy', 'Gentle', 'Happy', 'Jolly', 'Keen', 'Lucky', 'Mellow', 'Nimble', 'Plucky', 'Quiet', 'Rosy', 'Sunny', 'Witty', 'Zesty', 'Bold'];
 const ANIMALS = ['Fox', 'Otter', 'Panda', 'Heron', 'Lynx', 'Koala', 'Falcon', 'Gecko', 'Badger', 'Finch', 'Wombat', 'Raven', 'Moose', 'Newt', 'Quokka', 'Tapir', 'Yak', 'Robin', 'Ibex', 'Seal'];
@@ -304,7 +304,7 @@ export function buildTools(deps: ToolDeps): Tool[] {
     },
     {
       name: 'reply',
-      description: 'Reply to a question; the answer goes to whoever asked.',
+      description: 'Reply to a question; the answer goes to whoever asked. Start with the answer itself, no introduction.',
       inputSchema: z.object({ in_reply_to: z.string(), answer: z.string(), supersedes: z.string().optional() }),
       handler: guard(true, async (s, args: { in_reply_to: string; answer: string; supersedes?: string }) => {
         const state = s as SessionState;

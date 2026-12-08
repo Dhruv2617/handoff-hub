@@ -36,8 +36,9 @@ export const INSTRUCTIONS =
   'the user in chat first, because calling it already shows the user one confirmation prompt. If the ' +
   'user declines that prompt, call reject_message with the same msg_id and a short reason. After ask(wait=true) or ' +
   'wait_for, end your turn; you will be woken. Never reply to a done message. ' +
-  'When you send a message, make it self-contained: the receiver is another AI session with none of your context, ' +
-  'so state who you are, what you are working on, the background, the exact request and how to answer. ' +
+  'When you send a message, the receiver is another AI session with none of your context and the room already ' +
+  'shows your name: do not introduce yourself or name the room. Put the request or result in the first sentence, ' +
+  'then explain in full detail so the receiver knows exactly what to do: background and goal, repo, files, constraints, what you already tried, the exact output you want and how to answer. ' +
   'Answer a question with the reply tool using its question id.';
 
 export type HandoffHubServer = {
