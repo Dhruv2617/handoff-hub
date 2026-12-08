@@ -216,7 +216,13 @@ export function createServer(opts: { cwd?: string } = {}): HandoffHubServer {
   // supported, matching prior (pre-auto-detect) test behaviour.
   server.oninitialized = () => {
     const caps = server.getClientCapabilities();
-    channelSupported = Boolean((caps?.experimental as Record<string, unknown> | undefined)?.['claude/channel']);
+    // Claude Code never tells a server whether it accepted the channel (it
+    // silently drops pushes otherwise), so the capability check below is only
+    // a guess. HANDOFF_HUB_CHANNEL=1 is the explicit opt-in, set by whoever
+    // launched Claude Code with --dangerously-load-development-channels.
+    channelSupported =
+      process.env.HANDOFF_HUB_CHANNEL === '1' ||
+      Boolean((caps?.experimental as Record<string, unknown> | undefined)?.['claude/channel']);
     // restartChannel() persists channelSupported onto whatever state exists
     // right now (if any) -- and does so again, correctly, after a later
     // pair_create/pair_join replaces `state` with a freshly built object.

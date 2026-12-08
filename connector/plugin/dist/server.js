@@ -21700,7 +21700,7 @@ function createServer(opts = {}) {
   });
   server.oninitialized = () => {
     const caps = server.getClientCapabilities();
-    channelSupported = Boolean(caps?.experimental?.["claude/channel"]);
+    channelSupported = process.env.HANDOFF_HUB_CHANNEL === "1" || Boolean(caps?.experimental?.["claude/channel"]);
     restartChannel();
   };
   if (lock.owned && state) {

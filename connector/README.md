@@ -252,3 +252,19 @@ operator should run through and fill in; none of it has been executed yet:
    against a live backend relay; see steps above. (Close B, send 3 messages
    from A, reopen B. Expected: `SessionStart` lists 3 unread, each pushed
    exactly once.)
+
+
+## Real-time delivery (channels)
+
+By default an idle session is woken by a Stop hook that long-polls the relay.
+For true push, start Claude Code with channels enabled and tell the plugin:
+
+```bash
+alias claude-hub='HANDOFF_HUB_CHANNEL=1 claude --dangerously-load-development-channels plugin:handoff-hub@handoff-hub'
+```
+
+Notes (from Claude Code's channels docs, a research preview): the flag is
+interactive-only; on Team/Enterprise plans an Owner must enable Channels in
+organisation settings; Claude Code never reports whether it accepted a channel,
+so `HANDOFF_HUB_CHANNEL=1` is the explicit opt-in. Sessions started without it
+keep using the Stop-hook fallback.

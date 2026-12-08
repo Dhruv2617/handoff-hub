@@ -76,6 +76,7 @@ beforeEach(() => {
 afterEach(() => {
   delete process.env.HANDOFF_HUB_HOME;
   delete process.env.HANDOFF_HUB_NO_CHANNEL;
+  delete process.env.HANDOFF_HUB_CHANNEL;
   delete process.env.CLAUDE_CODE_SESSION_ID;
   rmSync(hhHome, { recursive: true, force: true });
   rmSync(cwd, { recursive: true, force: true });
@@ -186,6 +187,20 @@ describe('createServer / state written by the Stop-hook poller', () => {
     });
     expect(res.content[0].text).toContain('draw a rose');
     expect(loadState(cwd, TEST_SESSION_ID)?.pending).toEqual({});
+    created.stop();
+  });
+});
+
+describe('createServer / explicit channel opt-in (HANDOFF_HUB_CHANNEL=1)', () => {
+  test('keeps the channel on and persists channelSupported=true even when the client declares no channel capability', async () => {
+    process.env.HANDOFF_HUB_CHANNEL = '1';
+    saveState(cwd, baseState(), TEST_SESSION_ID);
+    const { createServer } = await import('../src/server.js');
+    const created = createServer({ cwd });
+    vi.spyOn(created.server, 'getClientCapabilities').mockReturnValue({ experimental: {} });
+    created.server.oninitialized?.();
+    expect(loadState(cwd, TEST_SESSION_ID)?.channelSupported).toBe(true);
+    expect(setDeliveryMock).toHaveBeenLastCalledWith('channel');
     created.stop();
   });
 });
