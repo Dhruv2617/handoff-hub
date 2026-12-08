@@ -11,6 +11,7 @@ from hh_relay.ids import new_pair_code, new_ulid, prefix_for, question_id as mak
 from hh_relay.schema import BROADCAST, Message, Role, SendInput
 
 PAIR_CODE_TTL_SECONDS = 86400
+CLOSED_MARK = "__closed__"  # sentinel in features.done_by: feature finished
 
 
 class StoreError(Exception):
@@ -114,8 +115,13 @@ class Store:
             self.db.execute(
                 "UPDATE pairings SET status = 'active' WHERE id = ?", (pairing_id,)
             )
+            last_seq = self.db.execute(
+                "SELECT COALESCE(MAX(seq), 0) AS m FROM messages WHERE pairing_id = ?",
+                (pairing_id,),
+            ).fetchone()["m"]
         return {
             "pairing_id": pairing_id,
+            "last_seq": last_seq,
             "peer_id": peer_id,
             "peer_token": token,
             "view_token": view_token,
@@ -290,7 +296,7 @@ class Store:
                 (pairing_id, input.feature_id),
             ).fetchone()
             done_by: list[str] = json.loads(feat_row["done_by"]) if feat_row is not None else []
-            if len(roster) >= 2 and set(roster) <= set(done_by):
+            if CLOSED_MARK in done_by or (len(roster) >= 2 and set(roster) <= set(done_by)):
                 raise StoreError("feature_closed")
 
             msg_id = new_ulid()
@@ -299,8 +305,10 @@ class Store:
 
             if input.type == "reply":
                 qrow = self.db.execute(
-                    "SELECT * FROM questions WHERE pairing_id = ? AND question_id = ? AND asked_by != ?",
-                    (pairing_id, input.in_reply_to, from_peer),
+                    "SELECT q.* FROM questions q JOIN messages qm ON qm.msg_id = q.msg_id"
+                    " WHERE q.pairing_id = ? AND q.question_id = ? AND q.asked_by != ?"
+                    " AND qm.to_peer IN (?, ?)",
+                    (pairing_id, input.in_reply_to, from_peer, BROADCAST, from_peer),
                 ).fetchone()
                 if qrow is not None:
                     to_peer = qrow["asked_by"]
@@ -319,8 +327,8 @@ class Store:
 
             if input.type == "question":
                 count_row = self.db.execute(
-                    "SELECT COUNT(*) AS n FROM questions WHERE pairing_id = ? AND asked_by = ?",
-                    (pairing_id, from_peer),
+                    "SELECT COUNT(*) AS n FROM questions WHERE pairing_id = ? AND question_id LIKE ?",
+                    (pairing_id, me["prefix"] + "-Q%"),
                 ).fetchone()
                 question_id_value = make_question_id(me["prefix"], count_row["n"] + 1)
 
@@ -366,6 +374,10 @@ class Store:
             if input.type == "done":
                 if from_peer not in done_by:
                     done_by = [*done_by, from_peer]
+                if set(roster) <= set(done_by) and CLOSED_MARK not in done_by:
+                    # Every current member is done: remember that, so members who
+                    # join later do not reopen the feature.
+                    done_by = [*done_by, CLOSED_MARK]
                 if feat_row is None:
                     self.db.execute(
                         "INSERT INTO features (pairing_id, feature_id, done_by) VALUES (?, ?, ?)",
@@ -404,19 +416,43 @@ class Store:
             ).fetchone()
             if row is None:
                 return None
-            if row["to_peer"] == BROADCAST and status == "accepted" and row["status"] == "accepted":
-                # Several recipients accept the same broadcast: repeat accepts are fine.
+            members = self.db.execute(
+                "SELECT COUNT(*) AS n FROM peers WHERE pairing_id = ?", (row["pairing_id"],)
+            ).fetchone()["n"]
+            # A broadcast with 3+ recipients-worth of room: one status column
+            # cannot hold every member's decision, so it stays untouched. An
+            # accept is a no-op, and each reject just tells the sender (once
+            # per rejecting member). With a single possible recipient the
+            # decision is theirs alone and terminal, as for a direct message.
+            shared = row["to_peer"] == BROADCAST and members > 2
+            if shared:
+                if status == "accepted":
+                    if row["status"] == "delivered":
+                        self.db.execute(
+                            "UPDATE messages SET status = 'accepted' WHERE msg_id = ?", (msg_id,)
+                        )
+                    return _row_to_message(
+                        self.db.execute("SELECT * FROM messages WHERE msg_id = ?", (msg_id,)).fetchone()
+                    )
+                dup =self.db.execute(
+                    "SELECT * FROM messages WHERE type = 'rejected' AND ref_msg_id = ? AND from_peer = ?",
+                    (msg_id, peer_id),
+                ).fetchone()
+                if dup is not None:
+                    return _row_to_message(dup)
+            elif row["to_peer"] == BROADCAST and status == "accepted" and row["status"] == "accepted":
                 return _row_to_message(row)
-            if row["status"] != "delivered":
+            elif row["status"] != "delivered":
                 # Terminal once accepted or rejected: a reject after an accept
                 # (or vice versa) and a double reject/accept must not silently
                 # send another 'rejected' message or overwrite an
                 # already-answered question's status.
                 raise StoreError("already_set")
-            self.db.execute(
-                "UPDATE messages SET status = ?, reason = ? WHERE msg_id = ?",
-                (status, reason, msg_id),
-            )
+            if not shared:
+                self.db.execute(
+                    "UPDATE messages SET status = ?, reason = ? WHERE msg_id = ?",
+                    (status, reason, msg_id),
+                )
             if status != "rejected":
                 updated = self.db.execute(
                     "SELECT * FROM messages WHERE msg_id = ?", (msg_id,)
@@ -447,10 +483,11 @@ class Store:
                     now_iso,
                 ),
             )
-            self.db.execute(
-                "UPDATE questions SET status = 'rejected' WHERE pairing_id = ? AND msg_id = ?",
-                (pairing_id, msg_id),
-            )
+            if not shared:
+                self.db.execute(
+                    "UPDATE questions SET status = 'rejected' WHERE pairing_id = ? AND msg_id = ?",
+                    (pairing_id, msg_id),
+                )
             new_row = self.db.execute("SELECT * FROM messages WHERE msg_id = ?", (new_id,)).fetchone()
             return _row_to_message(new_row)
 

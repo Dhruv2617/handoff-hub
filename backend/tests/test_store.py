@@ -273,3 +273,61 @@ def test_broadcast_status_cannot_be_set_from_another_room(trio, store):
     store.join_pairing(other["code"], "Yan", "y")
     h = _send(store, trio["d"], type="handoff")
     assert store.set_status(other["peer_id"], h.msg_id, "accepted") is None
+
+
+def test_same_prefix_member_after_leaving_gets_fresh_question_ids(store):
+    a = store.create_pairing("Alice", "x")
+    store.join_pairing(a["code"], "Bob", "y")
+    c = store.join_pairing(a["code"], "Carl", "z")
+    q1 = _send(store, c["peer_id"], type="question", text="one")
+    store.unpair(c["peer_id"])
+    c2 = store.join_pairing(a["code"], "Carol", "z")
+    assert c2["prefix"] == "C"
+    q2 = _send(store, c2["peer_id"], type="question", text="two")
+    assert q2.question_id != q1.question_id
+
+
+def test_late_joiner_does_not_reopen_closed_feature(trio, store):
+    for who in ("d", "m", "p"):
+        _send(store, trio[who], type="done")
+    code = store.db.execute("SELECT code FROM pair_codes").fetchone()["code"]
+    store.join_pairing(code, "Dina", "x")
+    with pytest.raises(StoreError, match="feature_closed"):
+        _send(store, trio["m"], text="still closed")
+
+
+def test_broadcast_reject_then_other_member_accept_succeeds(trio, store):
+    h = _send(store, trio["d"], type="handoff")
+    store.set_status(trio["m"], h.msg_id, "rejected", "busy")
+    got = store.set_status(trio["p"], h.msg_id, "accepted")
+    assert got is not None and got.msg_id == h.msg_id
+
+
+def test_broadcast_accept_then_other_member_reject_succeeds(trio, store):
+    h = _send(store, trio["d"], type="handoff")
+    store.set_status(trio["m"], h.msg_id, "accepted")
+    r = store.set_status(trio["p"], h.msg_id, "rejected", "no")
+    assert r.type == "rejected" and r.to_peer == trio["d"]
+
+
+def test_broadcast_question_rejected_by_one_stays_open_for_others(trio, store):
+    q = _send(store, trio["d"], type="question", text="q?")
+    store.set_status(trio["m"], q.msg_id, "rejected", "busy")
+    row = [r for r in store.questions(trio["pairing_id"]) if r["question_id"] == q.question_id][0]
+    assert row["status"] == "open"
+
+
+def test_join_returns_current_last_seq(trio, store):
+    _send(store, trio["d"], text="old 1")
+    _send(store, trio["m"], text="old 2")
+    code = store.db.execute("SELECT code FROM pair_codes").fetchone()["code"]
+    joined = store.join_pairing(code, "Dina", "x")
+    assert joined["last_seq"] == 2
+
+
+def test_direct_question_only_answerable_by_addressee(trio, store):
+    q = _send(store, trio["d"], type="question", to=trio["m"], text="for m")
+    with pytest.raises(StoreError, match="unknown_question"):
+        _send(store, trio["p"], type="reply", in_reply_to=q.question_id, text="intruder")
+    ok = _send(store, trio["m"], type="reply", in_reply_to=q.question_id, text="mine")
+    assert ok.to_peer == trio["d"]
