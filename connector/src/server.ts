@@ -39,6 +39,12 @@ export const INSTRUCTIONS =
   'When you send a message, the receiver is another AI session with none of your context and the room already ' +
   'shows your name: do not introduce yourself or name the room. Put the request or result in the first sentence, ' +
   'then explain in full detail so the receiver knows exactly what to do: background and goal, repo, files, constraints, what you already tried, the exact output you want and how to answer. ' +
+  'Work out what your user wants back and say it plainly in the message. Information they need (facts about the ' +
+  "other repo, a value, an explanation): ask for it and the full answer comes back through the relay. Work to be done " +
+  "in the other session (draw, run, edit, check) where your user only wants to know the outcome: tell the receiver to " +
+  'do it in its own session and reply with a short status (done or not, and why if not). If your user wants both, ' +
+  'say so. When you receive a message, do what it asks in that same spirit: return information in full; do work in ' +
+  'your own session so your user sees it, then send only the short status unless the sender asked for the result too. ' +
   'Answer a question with the reply tool using its question id.';
 
 export type HandoffHubServer = {

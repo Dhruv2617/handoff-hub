@@ -94,6 +94,12 @@ export function resolveRecipient(
   if (byName.length === 1) {
     return { to: byName[0]![0] };
   }
+  // A part of a name ("mellow" for "Mellow Quokka") works when it picks exactly one member.
+  const wanted = to.toLowerCase();
+  const byPart = entries.filter(([, p]) => p.name.toLowerCase().includes(wanted));
+  if (byName.length === 0 && byPart.length === 1) {
+    return { to: byPart[0]![0] };
+  }
   const names = entries.map(([, p]) => p.name).join(', ') || 'nobody yet';
   const why = byName.length > 1 ? 'is ambiguous' : 'is not in this room';
   return { error: `"${to}" ${why}. Members: ${names}. Omit "to" to message everyone.` };
@@ -108,7 +114,7 @@ type OpenQuestion = { question_id: string; askedAt: number };
 // Receivers are other AI sessions with none of your context; the text you send is
 // all they get. Shown in the descriptions of every tool that sends a message.
 const SELF_CONTAINED =
-  'The receiver is another AI session with none of your context, and the room already shows your name, so do not introduce yourself or name the room. Begin with one sentence stating the request or result (inbox views show only the start), then explain in full detail so the receiver knows exactly what to do: the background and goal, the repo, files and constraints involved, what you already tried or decided, the exact steps or output you want, and how to answer.';
+  'The receiver is another AI session with none of your context, and the room already shows your name, so do not introduce yourself or name the room. Begin with one sentence stating the request or result (inbox views show only the start), then explain in full detail so the receiver knows exactly what to do: the background and goal, the repo, files and constraints involved, what you already tried or decided, the exact steps or output you want, and how to answer. Say what you need back: the information itself in full, or (for work like draw, run or edit that the receiver should do in its own session) only a short done-or-not status, or both.';
 
 const ADJECTIVES = ['Amber', 'Brisk', 'Calm', 'Dapper', 'Eager', 'Fuzzy', 'Gentle', 'Happy', 'Jolly', 'Keen', 'Lucky', 'Mellow', 'Nimble', 'Plucky', 'Quiet', 'Rosy', 'Sunny', 'Witty', 'Zesty', 'Bold'];
 const ANIMALS = ['Fox', 'Otter', 'Panda', 'Heron', 'Lynx', 'Koala', 'Falcon', 'Gecko', 'Badger', 'Finch', 'Wombat', 'Raven', 'Moose', 'Newt', 'Quokka', 'Tapir', 'Yak', 'Robin', 'Ibex', 'Seal'];
@@ -160,11 +166,28 @@ export function buildTools(deps: ToolDeps): Tool[] {
     to: string | undefined,
     input: SendBody
   ): Promise<{ msg: Message } | { error: string }> {
-    const target = resolveRecipient(s, to);
+    let state = s;
+    let target = resolveRecipient(state, to);
+    if ('error' in target) {
+      // The saved roster can be stale (someone joined after this session paired):
+      // refresh it from the relay once before giving up.
+      try {
+        const me = await deps.client().me();
+        const peers: SessionState['peers'] = {};
+        for (const p of me.peers) {
+          peers[p.id] = { name: p.name, role: p.role };
+        }
+        state = { ...state, peers };
+        deps.save(state);
+        target = resolveRecipient(state, to);
+      } catch {
+        // keep the original error
+      }
+    }
     if ('error' in target) {
       return { error: target.error };
     }
-    return { msg: await send(s, input, target) };
+    return { msg: await send(state, input, target) };
   }
 
   const tools: Tool[] = [

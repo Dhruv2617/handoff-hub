@@ -280,6 +280,24 @@ describe('buildTools', () => {
     expect(fakeClient.send.mock.calls[0][0].to).toBe('peerB');
   });
 
+  test('first name alone resolves when it matches one member ("mani" -> Manish)', async () => {
+    await call('send_handoff', { text: 'go', to: 'mani' });
+    expect(fakeClient.send.mock.calls[0][0].to).toBe('peerB');
+  });
+
+  test('a member who joined after pairing is found by refreshing the roster', async () => {
+    fakeClient.me.mockResolvedValue({
+      peers: [
+        { id: 'peerB', name: 'Manish', role: 'backend' },
+        { id: 'peerC', name: 'Bold Robin', role: 'member' },
+      ],
+      online: [],
+    });
+    await call('send_update', { text: 'hi', to: 'Bold Robin' });
+    expect(fakeClient.send.mock.calls[0][0].to).toBe('peerC');
+    expect(state().peers.peerC?.name).toBe('Bold Robin');
+  });
+
   test('unknown recipient returns an error listing names and does not call send', async () => {
     const result = await call('send_update', { text: 'hi', to: 'nobody' });
     expect(result).toContain('nobody');
