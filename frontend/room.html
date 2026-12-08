@@ -29,7 +29,9 @@
   .feed-item { padding: 6px 0; border-top: 1px solid #243449; font-size: 12.5px; }
   .feed-item:first-of-type { border-top: 0; }
   .feed-item .meta { color: var(--muted); font-size: 11.5px; }
-  .feed-item .body { color: var(--ink); word-break: break-word; }
+  .feed-item .body { color: var(--ink); word-break: break-word; white-space: pre-wrap; }
+.feed-item.mine { border-left: 3px solid var(--accent); padding-left: 8px; }
+.feed-item .you-tag { background: var(--accent); color: #06202e; font-weight: 700; font-size: 10px; border-radius: 8px; padding: 1px 6px; }
   #compose { display: flex; gap: 8px; padding: 10px 20px 18px; align-items: center; }
   #compose[hidden] { display: none; }
   #compose select, #compose input, #compose button {
@@ -216,15 +218,33 @@
   }
 
   // ---------- feed ----------
+  // Who a message names: a [YOU] tag for the viewer's own seat, the roster name
+  // otherwise, and never a raw id (a member who left shows as "former member").
+  function partyLabel(id, fallback) {
+    if (me && id === me.peer_id) {
+      var t = document.createElement('span'); t.className = 'you-tag'; t.textContent = 'YOU';
+      return t;
+    }
+    var known = null;
+    for (var i = 0; i < peers.length; i++) if (peers[i].id === id) known = peers[i].name;
+    var looksLikeId = !fallback || /^[0-9A-Z]{20,}$/.test(fallback);
+    return document.createTextNode(known || (looksLikeId ? 'former member' : fallback));
+  }
   function renderFeed() {
     var f = el('feed');
     f.textContent = '';
     messages.slice(0, 30).forEach(function (m) {
       var d = document.createElement('div'); d.className = 'feed-item';
       var meta = document.createElement('div'); meta.className = 'meta';
-      meta.textContent = (m.from_name || nameOf(m.from_peer)) + ' → ' + (m.to_peer === '*' ? 'all' : (m.to_name || nameOf(m.to_peer))) + ' · ' + m.type;
+      var mineIn = me && (m.to_peer === me.peer_id || m.to_peer === '*') && m.from_peer !== me.peer_id;
+      var mineOut = me && m.from_peer === me.peer_id;
+      if (mineIn || mineOut) d.className += ' mine';
+      meta.appendChild(partyLabel(m.from_peer, m.from_name));
+      meta.appendChild(document.createTextNode(' → '));
+      meta.appendChild(m.to_peer === '*' ? document.createTextNode('all') : partyLabel(m.to_peer, m.to_name));
+      meta.appendChild(document.createTextNode(' · ' + m.type));
       var body = document.createElement('div'); body.className = 'body';
-      body.textContent = (m.text || '').slice(0, 160);
+      body.textContent = m.text || '';
       d.appendChild(meta); d.appendChild(body); f.appendChild(d);
     });
   }
