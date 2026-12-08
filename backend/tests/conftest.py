@@ -53,6 +53,20 @@ def pairing(store) -> dict:
 
 
 @pytest.fixture
+def trio(store) -> dict:
+    """Three peers in one room: Dhruv (d), Manish (m), Priya (p)."""
+    a = store.create_pairing("Dhruv", "backend")
+    j1 = store.join_pairing(a["code"], "Manish", "frontend")
+    j2 = store.join_pairing(a["code"], "Priya", "designer")
+    return {
+        "pairing_id": a["pairing_id"],
+        "d": a["peer_id"],
+        "m": j1["peer_id"],
+        "p": j2["peer_id"],
+    }
+
+
+@pytest.fixture
 def paired(pairing) -> tuple:
     """(dhruv_peer_id, manish_peer_id) for an already-joined pairing."""
     return pairing["d"], pairing["m"]

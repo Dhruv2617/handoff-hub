@@ -172,6 +172,87 @@ def test_migrate_adds_view_token_column(tmp_path):
     assert "view_token_hash" in columns
 
 
+def _send(store, peer, type="update", to=None, feature_id="f", text="x", **kw):
+    return store.send(
+        peer,
+        SendInput(type=type, feature_id=feature_id, text=text, to=to, client_msg_id=new_ulid(), **kw),
+    )
+
+
+def test_broadcast_reaches_everyone_but_sender(trio, store):
+    msg = _send(store, trio["d"])
+    assert msg.to_peer == "*"
+    assert [m.msg_id for m in store.list_for(trio["m"], 0)] == [msg.msg_id]
+    assert [m.msg_id for m in store.list_for(trio["p"], 0)] == [msg.msg_id]
+    assert store.list_for(trio["d"], 0) == []
+
+
+def test_direct_message_hidden_from_third_peer(trio, store):
+    msg = _send(store, trio["d"], to=trio["m"])
+    assert msg.to_peer == trio["m"]
+    assert len(store.list_for(trio["m"], 0)) == 1
+    assert store.list_for(trio["p"], 0) == []
+
+
+def test_unknown_recipient_rejected(trio, store):
+    with pytest.raises(StoreError, match="unknown_recipient"):
+        _send(store, trio["d"], to="nobody")
+    with pytest.raises(StoreError, match="unknown_recipient"):
+        _send(store, trio["d"], to=trio["d"])
+
+
+def test_seq_is_per_pairing_monotonic(trio, store):
+    a = _send(store, trio["d"])
+    b = _send(store, trio["m"])
+    c = _send(store, trio["d"])
+    assert (a.seq, b.seq, c.seq) == (1, 2, 3)
+
+
+def test_cursor_does_not_skip_messages_from_other_senders(trio, store):
+    _send(store, trio["d"], text="from d")
+    _send(store, trio["m"], text="from m")
+    seen = store.list_for(trio["p"], 0)
+    assert [m.text for m in seen] == ["from d", "from m"]
+    assert store.list_for(trio["p"], seen[-1].seq) == []
+
+
+def test_reply_goes_to_asker_even_in_trio(trio, store):
+    q = _send(store, trio["d"], type="question", text="q?")
+    r = _send(store, trio["p"], type="reply", in_reply_to=q.question_id, text="a")
+    assert r.to_peer == trio["d"]
+    assert store.list_for(trio["m"], q.seq) == []
+
+
+def test_feature_closes_only_when_all_done(trio, store):
+    _send(store, trio["d"], type="done")
+    _send(store, trio["m"], type="done")
+    _send(store, trio["p"], text="still open")
+    _send(store, trio["p"], type="done")
+    with pytest.raises(StoreError, match="feature_closed"):
+        _send(store, trio["d"], text="too late")
+
+
+def test_two_peer_done_still_closes(paired, store):
+    d, m = paired
+    _send(store, d, type="done")
+    _send(store, m, type="done")
+    with pytest.raises(StoreError, match="feature_closed"):
+        _send(store, d, text="late")
+
+
+def test_broadcast_accept_idempotent_across_recipients(trio, store):
+    h = _send(store, trio["d"], type="handoff")
+    assert store.set_status(trio["m"], h.msg_id, "accepted").status == "accepted"
+    assert store.set_status(trio["p"], h.msg_id, "accepted").status == "accepted"
+
+
+def test_broadcast_reject_notifies_original_sender(trio, store):
+    h = _send(store, trio["d"], type="handoff")
+    r = store.set_status(trio["m"], h.msg_id, "rejected", "busy")
+    assert r.type == "rejected" and r.to_peer == trio["d"]
+    assert store.list_for(trio["p"], h.seq) == []
+
+
 def test_reject_one_of_several_pending(paired, store, handoff, update, status_of):
     d, m = paired
     a, b, c = handoff(d), update(d), update(d)

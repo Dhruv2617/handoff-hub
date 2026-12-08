@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 from typing import Literal
 
 from hh_relay.ids import new_pair_code, new_ulid, prefix_for, question_id as make_question_id
-from hh_relay.schema import Message, Role, SendInput
+from hh_relay.schema import BROADCAST, Message, Role, SendInput
 
 PAIR_CODE_TTL_SECONDS = 86400
 
@@ -224,10 +224,12 @@ class Store:
     def _now_iso(self) -> str:
         return datetime.fromtimestamp(self.now(), tz=timezone.utc).isoformat()
 
-    def _next_seq(self, pairing_id: str, from_peer: str) -> int:
+    def _next_seq(self, pairing_id: str) -> int:
+        # One counter per room (not per sender): every reader's cursor is then a
+        # single number that cannot skip or repeat another sender's messages.
         row = self.db.execute(
-            "SELECT COALESCE(MAX(seq), 0) AS m FROM messages WHERE pairing_id = ? AND from_peer = ?",
-            (pairing_id, from_peer),
+            "SELECT COALESCE(MAX(seq), 0) AS m FROM messages WHERE pairing_id = ?",
+            (pairing_id,),
         ).fetchone()
         return row["m"] + 1
 
@@ -262,13 +264,19 @@ class Store:
             if me is None or me["pairing_status"] != "active":
                 raise StoreError("not_paired")
             pairing_id = me["pairing_id"]
-            partner = self.db.execute(
-                "SELECT * FROM peers WHERE pairing_id = ? AND id != ?",
-                (pairing_id, from_peer),
-            ).fetchone()
-            if partner is None:
+            roster = [
+                r["id"]
+                for r in self.db.execute("SELECT id FROM peers WHERE pairing_id = ?", (pairing_id,))
+            ]
+            others = [pid for pid in roster if pid != from_peer]
+            if not others:
                 raise StoreError("not_paired")
-            to_peer = partner["id"]
+            if input.to is None:
+                to_peer = BROADCAST
+            elif input.to in others:
+                to_peer = input.to
+            else:
+                raise StoreError("unknown_recipient")
 
             existing = self.db.execute(
                 "SELECT * FROM messages WHERE from_peer = ? AND client_msg_id = ?",
@@ -282,7 +290,7 @@ class Store:
                 (pairing_id, input.feature_id),
             ).fetchone()
             done_by: list[str] = json.loads(feat_row["done_by"]) if feat_row is not None else []
-            if len(done_by) >= 2:
+            if len(roster) >= 2 and set(roster) <= set(done_by):
                 raise StoreError("feature_closed")
 
             msg_id = new_ulid()
@@ -291,10 +299,11 @@ class Store:
 
             if input.type == "reply":
                 qrow = self.db.execute(
-                    "SELECT * FROM questions WHERE pairing_id = ? AND question_id = ? AND asked_by = ?",
-                    (pairing_id, input.in_reply_to, to_peer),
+                    "SELECT * FROM questions WHERE pairing_id = ? AND question_id = ? AND asked_by != ?",
+                    (pairing_id, input.in_reply_to, from_peer),
                 ).fetchone()
                 if qrow is not None:
+                    to_peer = qrow["asked_by"]
                     if qrow["status"] == "answered" and input.supersedes is None:
                         raise StoreError("already_answered")
                     answered_question_id = qrow["question_id"]
@@ -315,7 +324,7 @@ class Store:
                 ).fetchone()
                 question_id_value = make_question_id(me["prefix"], count_row["n"] + 1)
 
-            seq = self._next_seq(pairing_id, from_peer)
+            seq = self._next_seq(pairing_id)
             now_iso = self._now_iso()
 
             self.db.execute(
@@ -373,8 +382,9 @@ class Store:
 
     def list_for(self, peer_id: str, after_seq: int, limit: int = 100) -> list[Message]:
         rows = self.db.execute(
-            "SELECT * FROM messages WHERE to_peer = ? AND seq > ? ORDER BY seq ASC LIMIT ?",
-            (peer_id, after_seq, limit),
+            "SELECT * FROM messages WHERE to_peer IN (?, ?) AND from_peer != ? AND seq > ?"
+            " ORDER BY seq ASC LIMIT ?",
+            (peer_id, BROADCAST, peer_id, after_seq, limit),
         ).fetchall()
         return [_row_to_message(r) for r in rows]
 
@@ -387,10 +397,14 @@ class Store:
     ) -> Message | None:
         with self.db:
             row = self.db.execute(
-                "SELECT * FROM messages WHERE msg_id = ? AND to_peer = ?", (msg_id, peer_id)
+                "SELECT * FROM messages WHERE msg_id = ? AND to_peer IN (?, ?) AND from_peer != ?",
+                (msg_id, peer_id, BROADCAST, peer_id),
             ).fetchone()
             if row is None:
                 return None
+            if row["to_peer"] == BROADCAST and status == "accepted" and row["status"] == "accepted":
+                # Several recipients accept the same broadcast: repeat accepts are fine.
+                return _row_to_message(row)
             if row["status"] != "delivered":
                 # Terminal once accepted or rejected: a reject after an accept
                 # (or vice versa) and a double reject/accept must not silently
@@ -411,7 +425,7 @@ class Store:
             from_peer = peer_id
             to_peer = row["from_peer"]
             text = reason or "rejected"
-            seq = self._next_seq(pairing_id, from_peer)
+            seq = self._next_seq(pairing_id)
             new_id = new_ulid()
             now_iso = self._now_iso()
             self.db.execute(

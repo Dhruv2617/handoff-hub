@@ -12,7 +12,7 @@ from sse_starlette.sse import EventSourceResponse
 
 from hh_relay.db import open_db
 from hh_relay.guards import RateLimiter, find_secrets
-from hh_relay.schema import Mode, Role, SendInput
+from hh_relay.schema import BROADCAST, Mode, Role, SendInput
 from hh_relay.store import Store, StoreError
 from hh_relay.stream import (
     close_stream,
@@ -86,6 +86,16 @@ def create_app(store: Store, rate_per_hour: int, admin_token: str | None = None)
 
     app = FastAPI(lifespan=lifespan)
     rate_limiter = RateLimiter(per_hour=rate_per_hour)
+
+    def _notify_recipients(sender_id: str, message) -> None:
+        """Wake whoever should now see `message`: the one addressed peer, or
+        every other member of the room for a broadcast."""
+        if message.to_peer == BROADCAST:
+            for other in store.peers_of(message.pairing_id):
+                if other["id"] != sender_id:
+                    notify(other["id"], message)
+        else:
+            notify(message.to_peer, message)
 
     @app.exception_handler(HTTPException)
     async def _http_exception_handler(_request: Request, exc: HTTPException) -> JSONResponse:
@@ -228,7 +238,7 @@ def create_app(store: Store, rate_per_hour: int, admin_token: str | None = None)
             rate_limiter.refund(peer["id"])
             raise HTTPException(status_code=_store_error_status(e.code), detail={"error": e.code})
 
-        notify(message.to_peer, message)
+        _notify_recipients(peer["id"], message)
         return message.model_dump()
 
     @app.get("/v1/messages")
@@ -265,7 +275,7 @@ def create_app(store: Store, rate_per_hour: int, admin_token: str | None = None)
         if result is None:
             raise HTTPException(status_code=404, detail={"error": "message_not_found"})
         if body.status == "rejected":
-            notify(result.to_peer, result)
+            _notify_recipients(peer["id"], result)
         return Response(status_code=204)
 
     @app.get("/v1/questions")
