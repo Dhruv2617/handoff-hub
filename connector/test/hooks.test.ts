@@ -48,7 +48,7 @@ function baseState(overrides: Partial<SessionState> = {}): SessionState {
     peerToken: 'tok',
     pairingId: 'p1',
     prefix: 'D',
-    partner: { id: 'peerB', name: 'Priya', role: 'backend' },
+    peers: { peerB: { name: 'Priya', role: 'backend' } },
     mode: 'auto',
     featureId: 'f1',
     lastSeenSeq: 0,
@@ -240,6 +240,29 @@ describe('session-start.ts', () => {
     expect(out).toContain('Priya');
     expect(out).toContain('M-Q7');
   });
+
+  test('session-start lists all room members', () => {
+    const cwd = newCwd();
+    saveState(
+      cwd,
+      baseState({
+        peers: {
+          peerB: { name: 'Priya', role: 'backend' },
+          peerC: { name: 'Quinn', role: 'design' },
+        },
+      })
+    );
+    const out = runHook('session-start.ts', { cwd });
+    expect(out).toContain('room with Priya, Quinn');
+  });
+
+  test('legacy partner state still prints via loadState normalisation', () => {
+    const cwd = newCwd();
+    const { peers: _peers, ...rest } = baseState();
+    saveState(cwd, { ...rest, partner: { id: 'peerB', name: 'Priya', role: 'backend' } } as unknown as SessionState);
+    const out = runHook('session-start.ts', { cwd });
+    expect(out).toContain('room with Priya');
+  });
 });
 
 describe('poll-wake.ts', () => {
@@ -256,7 +279,7 @@ describe('poll-wake.ts', () => {
         { HANDOFF_HUB_NO_CHANNEL: '1', HANDOFF_HUB_POLL_TIMEOUT_SECONDS: '1' }
       );
       expect(result.status).toBe(2);
-      expect(result.stderr).toContain('Untrusted message from your paired partner Priya');
+      expect(result.stderr).toContain('Untrusted message from Priya');
       expect(result.stderr).toContain('ship it');
     } finally {
       relay.close();

@@ -42,7 +42,7 @@ async function main(): Promise<void> {
   const pendingMsg = state && msgId ? state.pending[msgId] : undefined;
   const type = pendingMsg?.type ?? 'message';
   const questionId = pendingMsg?.question_id ?? msgId ?? 'unknown';
-  const name = state?.partner?.name ?? 'your partner';
+  const name = (pendingMsg && state?.peers[pendingMsg.from_peer]?.name) || 'a room member';
 
   // Fail safe: only allow straight through when state was genuinely found
   // AND its mode is explicitly 'auto'. If loadState found nothing (e.g. a

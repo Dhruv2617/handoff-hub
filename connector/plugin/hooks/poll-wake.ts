@@ -37,7 +37,7 @@ async function main(): Promise<void> {
   }
 
   const state = loadState(cwd, sessionId);
-  if (!state || !state.partner) {
+  if (!state || Object.keys(state.peers).length === 0) {
     return;
   }
 
@@ -78,7 +78,6 @@ async function main(): Promise<void> {
     // Re-read state: it may have moved on (e.g. via the MCP channel, or a
     // concurrent request) while this long-poll was in flight.
     const latest = loadState(cwd, sessionId) ?? state;
-    const partnerName = latest.partner?.name ?? 'your partner';
     const mode = latest.mode;
 
     let maxSeq = latest.lastSeenSeq;
@@ -96,6 +95,7 @@ async function main(): Promise<void> {
         // needsAcceptGate), so they're never added to pending here either.
         pending = { ...pending, [msg.msg_id]: msg };
       }
+      const partnerName = latest.peers[msg.from_peer]?.name ?? 'a room member';
       const formatted = formatPush(msg, { mode, partnerName });
       process.stderr.write(formatted.content + '\n');
       if (msg.seq > maxSeq) {

@@ -2,7 +2,19 @@
 
 TypeScript side of Handoff Hub: an MCP server and supporting client/state
 modules that let a Claude Code session exchange handoffs and questions with
-a paired partner session through the relay (see `../backend`).
+other sessions in the same room through the relay (see `../backend`).
+
+## Rooms
+
+`/pair` creates a room and returns a reusable code (valid 24h) plus your own
+**room page URL** (`<viewer>/room/<pairing_id>?as=<view_token>`, viewer origin
+= relay host on port 8788, override with `HANDOFF_HUB_VIEWER_URL`). Other
+sessions join with `/pair <code>` and get their own URL. Any number of
+sessions can share a room; roles are free-form labels. Send tools
+(`send_handoff`, `ask`, `send_update`, `mark_done`) take an optional `to`
+(name or id); omitted means everyone. Replies go to whoever asked. A feature
+closes once every member has marked it done. Session state keeps the roster in
+`peers` (a legacy single `partner` is migrated on load).
 
 ## MCP SDK version / protocol negotiation (Task 8 spike)
 

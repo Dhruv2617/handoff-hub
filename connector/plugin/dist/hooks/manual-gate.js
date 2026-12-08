@@ -42,13 +42,21 @@ function stateFile(cwd, sessionId) {
 function legacyStateFile(cwd) {
   return stateFile(cwd);
 }
+function normaliseState(parsed) {
+  const { partner, ...rest } = parsed;
+  const peers = rest.peers ?? {};
+  if (partner && !(partner.id in peers)) {
+    peers[partner.id] = { name: partner.name, role: partner.role };
+  }
+  return { ...rest, peers };
+}
 function readStateFile(file) {
   if (!(0, import_node_fs.existsSync)(file)) {
     return null;
   }
   try {
     const raw = (0, import_node_fs.readFileSync)(file, "utf8");
-    return JSON.parse(raw);
+    return normaliseState(JSON.parse(raw));
   } catch {
     return null;
   }
@@ -109,7 +117,7 @@ async function main() {
   const pendingMsg = state && msgId ? state.pending[msgId] : void 0;
   const type = pendingMsg?.type ?? "message";
   const questionId = pendingMsg?.question_id ?? msgId ?? "unknown";
-  const name = state?.partner?.name ?? "your partner";
+  const name = pendingMsg && state?.peers[pendingMsg.from_peer]?.name || "a room member";
   if (!state) {
     emit("ask", `Handoff Hub state not found for this cwd; confirm manually before accepting ${type} ${questionId}.`);
     return;

@@ -42,13 +42,21 @@ function stateFile(cwd, sessionId) {
 function legacyStateFile(cwd) {
   return stateFile(cwd);
 }
+function normaliseState(parsed) {
+  const { partner, ...rest } = parsed;
+  const peers = rest.peers ?? {};
+  if (partner && !(partner.id in peers)) {
+    peers[partner.id] = { name: partner.name, role: partner.role };
+  }
+  return { ...rest, peers };
+}
 function readStateFile(file) {
   if (!(0, import_node_fs.existsSync)(file)) {
     return null;
   }
   try {
     const raw = (0, import_node_fs.readFileSync)(file, "utf8");
-    return JSON.parse(raw);
+    return normaliseState(JSON.parse(raw));
   } catch {
     return null;
   }
@@ -101,14 +109,14 @@ async function main() {
     return;
   }
   const state = loadState(cwd, input.session_id);
-  if (!state || !state.partner) {
+  if (!state || Object.keys(state.peers).length === 0) {
     return;
   }
   const unread = Object.values(state.pending);
   const unreadDesc = unread.map(describeMessage).join(", ");
   const openQuestionIds = state.waits.flatMap((w) => w.ids);
   const lines = [
-    `Handoff Hub: paired with ${state.partner.name} (${state.partner.role}), mode ${state.mode}.`,
+    `Handoff Hub: room with ${Object.values(state.peers).map((p) => p.name).join(", ")}, mode ${state.mode}.`,
     `${unread.length} unread${unread.length > 0 ? `: ${unreadDesc}` : ""}.`,
     `Open questions you asked: ${openQuestionIds.length > 0 ? openQuestionIds.join(", ") : "none"}.`,
     "Call inbox() to read."
