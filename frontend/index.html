@@ -240,7 +240,6 @@
     <div class="stat"><div class="n" id="stat-pairings">--</div><div class="l">active pairings</div></div>
     <div class="stat"><div class="n" id="stat-peers">--</div><div class="l">peers</div></div>
     <div class="stat"><div class="n" id="stat-open">--</div><div class="l">open questions</div></div>
-    <div class="stat"><div class="n" id="stat-messages">--</div><div class="l">messages (latest 200)</div></div>
   </div>
 
   <section>
@@ -258,10 +257,6 @@
     <div id="questions" class="card"></div>
   </section>
 
-  <section>
-    <h2>Messages</h2>
-    <div id="messages" class="card"></div>
-  </section>
 </main>
 
 <script>
@@ -318,7 +313,6 @@ function roomSlot(peer) {
     <button class="icon-btn" title="Exclude from room" onclick="removePeer('${peer.id}')">✕</button>
     <div class="avatar">${roleAvatar(peer)}<span class="status-dot${online ? ' online' : ''}"></span></div>
     <div class="slot-name">${esc(peer.name)}</div>
-    <div class="slot-codename">${codename(peer.id)}</div>
     <div class="slot-id" title="${peer.id}">${peer.id.slice(0, 4)}&hellip;${peer.id.slice(-4)}</div>
   </div>`;
 }
@@ -414,7 +408,6 @@ async function refresh() {
     document.getElementById('stat-pairings').textContent = activePairings;
     document.getElementById('stat-peers').textContent = data.peers.length;
     document.getElementById('stat-open').textContent = openQuestions;
-    document.getElementById('stat-messages').textContent = data.messages.length;
 
     document.getElementById('pairings').innerHTML = rooms(
       data.pairings, data.peers,
@@ -429,11 +422,6 @@ async function refresh() {
       data.questions, ['question_id', 'asked_by_name', 'feature_id', 'status', 'answer_msg_id'],
       ['Question', 'Asked by', 'Feature', 'Status', 'Answer'],
       'No questions yet.'
-    );
-    document.getElementById('messages').innerHTML = table(
-      data.messages, ['created_at', 'from_name', 'to_name', 'type', 'text', 'status'],
-      ['Time', 'From', 'To', 'Type', 'Text', 'Status'],
-      'No messages yet.'
     );
   } catch (e) {
     document.getElementById('dot').classList.add('down');
