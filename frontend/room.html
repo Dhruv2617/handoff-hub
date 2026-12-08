@@ -43,7 +43,6 @@
 
   /* ---- house ---- */
   .roof { fill: var(--roof); transition: filter .3s; }
-  .roof.pulse { animation: roofpulse .9s ease-out; }
   @keyframes roofpulse { 0% { filter: brightness(1); } 35% { filter: brightness(1.6) drop-shadow(0 0 14px #ffb48a); } 100% { filter: brightness(1); } }
   .smoke { fill: #cfd9e6; opacity: 0; animation: smoke 4s ease-out infinite; transform-box: fill-box; transform-origin: center; }
   .smoke:nth-child(2) { animation-delay: 1.3s; } .smoke:nth-child(3) { animation-delay: 2.6s; }
@@ -51,9 +50,7 @@
                      100% { opacity: 0; transform: translate(26px, -90px) scale(2.2); } }
   .cell { fill: var(--room); stroke: #355079; stroke-width: 2; transition: fill .4s; }
   .seat.you .cell { stroke: var(--accent); stroke-width: 3.5; }
-  .seat.recv .cell { fill: var(--roomlit); }
   .window { fill: #263a58; stroke: #4a6a99; stroke-width: 2; transition: fill .3s, filter .3s; }
-  .seat.recv .window, .seat.typing .window { fill: #ffd36b; filter: drop-shadow(0 0 8px #ffd36b); }
   .head, .torso, .arm { transition: none; }
   .head { fill: #f2c9a0; } .torso { fill: #4c78b8; } .arm { stroke: #4c78b8; stroke-width: 7; stroke-linecap: round; fill: none; }
   .person { animation: bob 2.6s ease-in-out infinite; transform-box: fill-box; }
