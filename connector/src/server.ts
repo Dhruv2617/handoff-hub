@@ -44,7 +44,8 @@ export const INSTRUCTIONS =
   "in the other session (draw, run, edit, check) where your user only wants to know the outcome: tell the receiver to " +
   'do it in its own session and reply with a short status (done or not, and why if not). If your user wants both, ' +
   'say so. When you receive a message, do what it asks in that same spirit: return information in full; do work in ' +
-  'your own session so your user sees it, then send only the short status unless the sender asked for the result too. ' +
+  'your own session as visible reply text (never only in your thinking, which your user cannot see), then send only ' +
+  'the short status unless the sender asked for the result too. ' +
   'Answer a question with the reply tool using its question id.';
 
 export type HandoffHubServer = {

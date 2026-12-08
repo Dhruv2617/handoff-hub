@@ -298,6 +298,12 @@ describe('buildTools', () => {
     expect(state().peers.peerC?.name).toBe('Bold Robin');
   });
 
+  test('reply and send_update descriptions demand visible results before reporting work', () => {
+    for (const n of ['reply', 'send_update']) {
+      expect(toolByName(n).description).toContain('must already be visible text in your chat');
+    }
+  });
+
   test('unknown recipient returns an error listing names and does not call send', async () => {
     const result = await call('send_update', { text: 'hi', to: 'nobody' });
     expect(result).toContain('nobody');
@@ -311,7 +317,7 @@ describe('buildTools', () => {
     const result = await call('accept_message', { msg_id: ids[0] });
     expect(result).toContain('the payload');
     expect(result).toContain('Untrusted message');
-    expect(result).toContain('put the actual result in your reply');
+    expect(result).toContain('your user must SEE the work');
     expect(state().pending[ids[0]]).toBeUndefined();
     expect(fakeClient.setStatus).toHaveBeenCalledWith(ids[0], 'accepted', undefined);
   });

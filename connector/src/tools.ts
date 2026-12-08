@@ -116,6 +116,9 @@ type OpenQuestion = { question_id: string; askedAt: number };
 const SELF_CONTAINED =
   'The receiver is another AI session with none of your context, and the room already shows your name, so do not introduce yourself or name the room. Begin with one sentence stating the request or result (inbox views show only the start), then explain in full detail so the receiver knows exactly what to do: the background and goal, the repo, files and constraints involved, what you already tried or decided, the exact steps or output you want, and how to answer. Say what you need back: the information itself in full, or (for work like draw, run or edit that the receiver should do in its own session) only a short done-or-not status, or both.';
 
+const VISIBLE_FIRST =
+  ' Reporting work a member asked you to do in your session? Its result must already be visible text in your chat (not only in your thinking) before you call this.';
+
 const ADJECTIVES = ['Amber', 'Brisk', 'Calm', 'Dapper', 'Eager', 'Fuzzy', 'Gentle', 'Happy', 'Jolly', 'Keen', 'Lucky', 'Mellow', 'Nimble', 'Plucky', 'Quiet', 'Rosy', 'Sunny', 'Witty', 'Zesty', 'Bold'];
 const ANIMALS = ['Fox', 'Otter', 'Panda', 'Heron', 'Lynx', 'Koala', 'Falcon', 'Gecko', 'Badger', 'Finch', 'Wombat', 'Raven', 'Moose', 'Newt', 'Quokka', 'Tapir', 'Yak', 'Robin', 'Ibex', 'Seal'];
 
@@ -327,7 +330,7 @@ export function buildTools(deps: ToolDeps): Tool[] {
     },
     {
       name: 'reply',
-      description: 'Reply to a question; the answer goes to whoever asked. Start with the answer itself, no introduction.',
+      description: 'Reply to a question; the answer goes to whoever asked. Start with the answer itself, no introduction.' + VISIBLE_FIRST,
       inputSchema: z.object({ in_reply_to: z.string(), answer: z.string(), supersedes: z.string().optional() }),
       handler: guard(true, async (s, args: { in_reply_to: string; answer: string; supersedes?: string }) => {
         const state = s as SessionState;
@@ -342,7 +345,7 @@ export function buildTools(deps: ToolDeps): Tool[] {
     },
     {
       name: 'send_update',
-      description: SELF_CONTAINED + ' Send a progress update to the room (omit "to") or to one member by name.',
+      description: SELF_CONTAINED + ' Send a progress update to the room (omit "to") or to one member by name.' + VISIBLE_FIRST,
       inputSchema: z.object({ text: z.string(), to: z.string().optional() }),
       handler: guard(true, async (s, args: { text: string; to?: string }) => {
         const state = s as SessionState;
