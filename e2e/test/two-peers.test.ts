@@ -231,7 +231,9 @@ describe('two-peer backend-first scenario (real backend subprocess + real connec
       const code = codeMatch![1];
 
       const joinResult = await m.call('pair_join', { code, name: 'M', role: 'backend' });
-      expect(joinResult).toContain('Paired with D');
+      expect(joinResult).toContain('Joined room with D');
+      expect(joinResult).toContain('Room page: ');
+      expect(createResult).toContain('Room page: ');
 
       // The wire contract's default push mode is 'manual' (both backend
       // peers.mode column default and docs/.../2026-12-05-handoff-hub.md

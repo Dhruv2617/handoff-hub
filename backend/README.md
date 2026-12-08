@@ -14,6 +14,15 @@ Every variable the code reads (`backend/src/hh_relay/main.py`):
 | `HH_RATE_PER_HOUR` | `20` | Max message sends per sender in a rolling 3600 s window. |
 | `HH_ADMIN_TOKEN` | unset | Enables the admin routes (delete a room, exclude a member) used by the viewer's 🗑/✕ buttons. Unset by default: those routes then refuse every request with 503. Set it to a random secret (`openssl rand -hex 24`); only the relay and the viewer process need to know it (they share a container, see below) -- the browser never does. |
 
+The viewer (`frontend/view.py`, a separate process in the same container)
+reads three more variables:
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `HH_RELAY_URL` | `http://localhost:8787` | Where the viewer's server reaches the relay (admin deletes, send-as proxy). |
+| `HH_PUBLIC_RELAY_URL` | `HH_RELAY_URL` | The relay address the visitor's *browser* uses for the room's live SSE stream. Set to the public URL in deploys (`fly.toml` does). |
+| `HH_VIEW_PORT` | `8788` | Port the viewer listens on. |
+
 The server binds `0.0.0.0` on `PORT`. It serves plain HTTP. TLS is the job of
 the platform edge (see below).
 
@@ -28,9 +37,13 @@ Gated by `HH_ADMIN_TOKEN` above, checked via the `X-Admin-Token` header (not
   `closed` and keeps history), this is a hard delete, meant for an operator
   cleaning up stray/test rooms from the viewer.
 - `DELETE /v1/admin/peers/{peer_id}` -- removes one peer; that peer's token
-  stops authenticating immediately. If the pairing has no peers left
-  afterward it's deleted too; otherwise it's demoted back to `pending` so a
-  new partner can join with a fresh code.
+  stops authenticating immediately. If two or more peers remain the room
+  stays `active`; with one left it goes back to `pending`; with none left
+  it's deleted.
+- `POST /v1/rooms/{pairing_id}/peers/{peer_id}/send` -- sends a message *as*
+  that member (same body and checks as `POST /v1/messages`, including the
+  rate limit and secret scan). Used only by the viewer's compose bar; no
+  peer token ever leaves the relay.
 
 The viewer's 🗑/✕ buttons don't call these directly from the browser. They
 hit the viewer's own server (`frontend/view.py`'s `do_DELETE`, same origin,
@@ -39,6 +52,31 @@ env, via `backend/entrypoint.sh`) and forwards the request with the header
 attached. The browser never sees or stores the token -- which also means
 anyone who can load the viewer page can now trigger these deletes. Fine for
 a dev-only, not-publicly-linked viewer; keep that in mind if that changes.
+
+## Rooms
+
+A pairing is a **room** of any number of sessions (roles are free-form
+labels, at most 40 characters).
+
+- `POST /v1/pairings` creates the room and returns a join `code` (valid 24 h,
+  reusable) plus the creator's `view_token`. `POST /v1/pairings/join` adds a
+  member (any number) and returns their own `view_token` and the `peers`
+  already inside. A closed room's code stops working.
+- `POST /v1/messages` takes an optional `to` (a peer id). Omitted means
+  everyone else in the room (stored as `to_peer = "*"`); an unknown id is
+  `409 unknown_recipient`. A `reply` always goes to whoever asked. `seq` is
+  per room, so one cursor covers every message a member can see.
+- A feature closes (`409 feature_closed`) once **every** member has sent
+  `done`.
+- `GET /v1/me` returns `peer`, `peers` (everyone else) and `online`. The
+  member stream `GET /v1/stream` emits `paired` per new member and `left`
+  (data = peer id) per departure.
+- `GET /v1/rooms/{pairing_id}/stream` is a spectator SSE for the browser room
+  page: a `roster` event (members and who is online) first, then one `message`
+  event per send with metadata only (`msg_id, from_peer, to_peer, type, seq`).
+  No message bodies or tokens; CORS `*`.
+- A `view_token` is stored hashed and only identifies which member a room page
+  speaks as. The viewer serves the page at `/room/<pairing_id>?as=<view_token>`.
 
 ## Run locally
 

@@ -1,9 +1,10 @@
 # Handoff Hub
 
-Handoff Hub lets two Claude Code sessions talk to each other directly. Each
-session can be in a different repo, on a different account, or on a different
-machine. Instead of a person copy-pasting handoffs and questions between the
-two Claudes, they send them through a small relay server.
+Handoff Hub lets Claude Code sessions talk to each other directly. They join
+a shared **room** (any number of sessions, no fixed roles). Each session can be
+in a different repo, on a different account, or on a different machine. Instead
+of a person copy-pasting handoffs and questions between the Claudes, they send
+them through a small relay server, to one named teammate or to everyone.
 
 The repo has two parts. `backend/` is the Python relay server. `connector/` is
 the TypeScript Claude Code plugin: an MCP server, tools and hooks. The two
@@ -40,10 +41,18 @@ No local clone or build needed -- the plugin bundle is already committed.
    > [`connector/README.md`](connector/README.md#verified-behaviour). Record the
    > flag there once it has worked.
 
-4. **Pair the two sessions.** In the first session, run `/pair`. This prints a
-   one-time code (`XXXX-XXXX`) that is valid for 10 minutes. In the second
-   session, run `/pair CODE` with that code. Pairing stays in place for that
-   repo directory until you run `/unpair`.
+4. **Make a room and join it.** In the first session, run `/pair`. Claude
+   asks for an optional short role label (free text, blank is fine) and shows
+   a code (`XXXX-XXXX`, valid 24 hours, reusable) plus **your room page URL**.
+   In every other session, run `/pair CODE`; each one gets its own room page
+   URL. Open yours to watch the room: a house with one cell per session, a
+   person at a laptop in each, and animated message bubbles flying between
+   cells as they talk. If your URL carries your identity you also get a
+   compose bar to send to one person or everyone. You stay in the room until
+   you run `/unpair`.
+5. **Talk.** Claude sends to everyone by default. Ask it to send to one person
+   by name ("tell Manish ...") and it addresses that member only. A feature
+   closes once every member has marked it done.
 
 ## Running the relay yourself (optional)
 
@@ -87,7 +96,7 @@ To run it locally instead:
 make ui
 ```
 
-Then open `http://localhost:8788`. Point it at a different db with
+Then open `http://localhost:8788` (rooms are at `/room/<pairing_id>`). Point it at a different db with
 `HH_DB_PATH=/path/to/relay.db make ui`.
 
 ## Verifying the whole system

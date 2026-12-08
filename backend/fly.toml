@@ -33,6 +33,12 @@ primary_region = 'sin'
     port = 8788
     handlers = ['tls', 'http']
 
+# The viewer's room page opens its live stream straight to the relay from the
+# visitor's browser, so it needs the relay's public address (the viewer itself
+# talks to the relay on localhost inside the container).
+[env]
+  HH_PUBLIC_RELAY_URL = 'https://handoff-hub-relay.fly.dev'
+
 [mounts]
   source = 'hh_data'
   destination = '/data'

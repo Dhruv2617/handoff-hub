@@ -1,7 +1,11 @@
 import threading
 import time
 
-from conftest import auth
+import json
+
+from conftest import auth, iter_sse
+
+from hh_relay.ids import new_ulid
 
 handoff_body = {
     "type": "handoff",
@@ -307,3 +311,40 @@ def test_rate_limiter_does_not_charge_failed_send(client, d_token):
             json={**handoff_body, "client_msg_id": f"solo-{i}"},
         )
         assert r.status_code == 409
+
+
+def test_full_room_flow(client):
+    """Three peers: broadcast, direct, reply-to-asker, all-done closure, and the
+    room's browser SSE sees a metadata-only `message` event for every send."""
+    created = client.post("/v1/pairings", json={"name": "Dhruv", "role": "api"}).json()
+    ids = {"d": created["peer_id"]}
+    tokens = {"d": created["peer_token"]}
+    for key, name in (("m", "Manish"), ("p", "Priya")):
+        j = client.post(
+            "/v1/pairings/join", json={"code": created["code"], "name": name, "role": ""}
+        ).json()
+        ids[key], tokens[key] = j["peer_id"], j["peer_token"]
+
+    def post(who, type_, text, **extra):
+        body = {"type": type_, "feature_id": "f", "text": text, "client_msg_id": new_ulid(), **extra}
+        return client.post("/v1/messages", headers=auth(tokens[who]), json=body)
+
+    with client.stream("GET", f"/v1/rooms/{created['pairing_id']}/stream") as resp:
+        events = iter_sse(resp)
+        assert next(events)["event"] == "roster"
+
+        assert post("d", "update", "to everyone").status_code == 201
+        assert post("m", "update", "just you", to=ids["p"]).status_code == 201
+        question = post("d", "question", "which port?").json()
+        reply = post("p", "reply", "8787", in_reply_to=question["question_id"])
+        assert reply.status_code == 201 and reply.json()["to_peer"] == ids["d"]
+        for who in ("d", "m", "p"):
+            assert post(who, "done", "finished").status_code == 201
+
+        closed = post("d", "update", "one more")
+        assert closed.status_code == 409 and closed.json() == {"error": "feature_closed"}
+
+        seen = [json.loads(next(events)["data"]) for _ in range(7)]
+    assert [m["type"] for m in seen] == ["update", "update", "question", "reply", "done", "done", "done"]
+    assert all(set(m) == {"msg_id", "from_peer", "to_peer", "type", "seq"} for m in seen)
+    assert [m["seq"] for m in seen] == sorted(m["seq"] for m in seen)
