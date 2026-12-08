@@ -106,6 +106,14 @@ class Store:
                     (pairing_id,),
                 )
             ]
+            # Members are told apart by name on the room page, so a name that is
+            # already taken in this room gets a number ("Amber Fox 2").
+            taken = {o["name"].lower() for o in others}
+            if name.lower() in taken:
+                n = 2
+                while f"{name} {n}".lower() in taken:
+                    n += 1
+                name = f"{name} {n}"
             prefix = prefix_for(name, *[o["prefix"] for o in others])
             self.db.execute(
                 "INSERT INTO peers (id, pairing_id, name, role, prefix, token_hash, view_token_hash, mode, last_seen)"

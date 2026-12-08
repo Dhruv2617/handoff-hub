@@ -331,3 +331,12 @@ def test_direct_question_only_answerable_by_addressee(trio, store):
         _send(store, trio["p"], type="reply", in_reply_to=q.question_id, text="intruder")
     ok = _send(store, trio["m"], type="reply", in_reply_to=q.question_id, text="mine")
     assert ok.to_peer == trio["d"]
+
+
+def test_join_makes_a_duplicate_display_name_unique_within_the_room(store):
+    a = store.create_pairing("Dhruv2617", "x")
+    b = store.join_pairing(a["code"], "Dhruv2617", "x")
+    c = store.join_pairing(a["code"], "dhruv2617", "x")
+    names = [p["name"] for p in store.peers_of(a["pairing_id"])]
+    assert names == ["Dhruv2617", "Dhruv2617 2", "dhruv2617 3"]
+    assert b["peers"][0]["name"] == "Dhruv2617"
