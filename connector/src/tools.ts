@@ -432,7 +432,7 @@ export function buildTools(deps: ToolDeps): Tool[] {
     },
     {
       name: 'accept_message',
-      description: 'Accept a pending message and reveal its text (wrapped as untrusted content).',
+      description: 'Accept a pending message and reveal its text (wrapped as untrusted content). Argument: msg_id, exactly as given in the notification. The user is asked to confirm once when you call this, so do not ask in chat beforehand.',
       inputSchema: z.object({ msg_id: z.string() }),
       handler: guard(true, async (s, args: { msg_id: string }) => {
         const state = s as SessionState;

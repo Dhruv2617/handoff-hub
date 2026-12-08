@@ -123,3 +123,11 @@ describe('formatPush question hint', () => {
     expect(out.content).toContain('reply tool (in_reply_to: "D-Q1")');
   });
 });
+
+describe('manual gate wording', () => {
+  test('tells Claude to call accept_message immediately and not to ask in chat first', () => {
+    const p = formatPush(msg({ type: 'question', text: 'q', msg_id: 'M7', question_id: 'D-Q1' }), { mode: 'manual', partnerName: 'Manish' });
+    expect(p.content).toContain('accept_message with msg_id "M7"');
+    expect(p.content).toContain('Do not ask the user in chat first');
+  });
+});

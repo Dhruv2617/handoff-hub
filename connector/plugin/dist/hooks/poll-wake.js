@@ -358,7 +358,7 @@ Answer this with the reply tool (in_reply_to: "${msg.question_id}"), giving full
     }
   } else {
     const questionPart = msg.question_id ? ` (question ${msg.question_id})` : "";
-    content = `You have a new ${msg.type} message${questionPart} from ${ctx.partnerName}. Call accept_message("${msg.msg_id}") to see it, or reject_message("${msg.msg_id}", reason) to decline it.`;
+    content = `You have a new ${msg.type} message${questionPart} from ${ctx.partnerName}. Call accept_message with msg_id "${msg.msg_id}" right now to read it. Do not ask the user in chat first: the user is shown one confirmation prompt when you call it. If they decline, call reject_message with the same msg_id and a short reason.`;
   }
   if (ctx.resumeIds && ctx.resumeIds.length > 0) {
     content = `All answers you were waiting for are here: ${ctx.resumeIds.join(", ")}. Continue your task.
