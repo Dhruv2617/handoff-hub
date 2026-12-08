@@ -52,6 +52,37 @@ def notify_joined(peer_id: str) -> None:
     _wake(peer_id)
 
 
+_room_subs: dict[str, set[asyncio.Queue]] = defaultdict(set)
+
+
+def subscribe_room(pairing_id: str) -> asyncio.Queue:
+    """Register a browser listener for a room; events arrive on the queue."""
+    q: asyncio.Queue = asyncio.Queue()
+    _room_subs[pairing_id].add(q)
+    return q
+
+
+def unsubscribe_room(pairing_id: str, q: asyncio.Queue) -> None:
+    subs = _room_subs.get(pairing_id)
+    if subs is None:
+        return
+    subs.discard(q)
+    if not subs:
+        _room_subs.pop(pairing_id, None)
+
+
+def publish_room(pairing_id: str, event: dict) -> None:
+    """Fan an event ({"event": ..., "data": ...}) out to every room listener."""
+    for q in list(_room_subs.get(pairing_id, ())):
+        q.put_nowait(event)
+
+
+def notify_all(peer_ids, msg: Message) -> None:
+    """Wake every listed peer's long-poll/SSE waiters (broadcast delivery)."""
+    for pid in peer_ids:
+        notify(pid, msg)
+
+
 def open_stream(peer_id: str) -> None:
     _open_streams[peer_id] += 1
 

@@ -19,9 +19,13 @@ from hh_relay.stream import (
     event_for,
     is_online,
     notify,
+    notify_all,
     notify_joined,
     notify_unpaired,
     open_stream,
+    publish_room,
+    subscribe_room,
+    unsubscribe_room,
 )
 
 MAX_TEXT_LENGTH = 32000
@@ -87,15 +91,46 @@ def create_app(store: Store, rate_per_hour: int, admin_token: str | None = None)
     app = FastAPI(lifespan=lifespan)
     rate_limiter = RateLimiter(per_hour=rate_per_hour)
 
+    def _roster_event(pairing_id: str) -> dict:
+        peers = store.peers_of(pairing_id)
+        return {
+            "event": "roster",
+            "data": json.dumps(
+                {
+                    "peers": [_peer_public(p) for p in peers],
+                    "online": [p["id"] for p in peers if is_online(p["id"])],
+                }
+            ),
+        }
+
+    def _publish_roster(pairing_id: str) -> None:
+        publish_room(pairing_id, _roster_event(pairing_id))
+
     def _notify_recipients(sender_id: str, message) -> None:
-        """Wake whoever should now see `message`: the one addressed peer, or
-        every other member of the room for a broadcast."""
+        """Wake whoever should now see `message` (the one addressed peer, or
+        every other member for a broadcast) and tell the room's browsers."""
         if message.to_peer == BROADCAST:
-            for other in store.peers_of(message.pairing_id):
-                if other["id"] != sender_id:
-                    notify(other["id"], message)
+            notify_all(
+                [p["id"] for p in store.peers_of(message.pairing_id) if p["id"] != sender_id],
+                message,
+            )
         else:
             notify(message.to_peer, message)
+        publish_room(
+            message.pairing_id,
+            {
+                "event": "message",
+                "data": json.dumps(
+                    {
+                        "msg_id": message.msg_id,
+                        "from_peer": message.from_peer,
+                        "to_peer": message.to_peer,
+                        "type": message.type,
+                        "seq": message.seq,
+                    }
+                ),
+            },
+        )
 
     @app.exception_handler(HTTPException)
     async def _http_exception_handler(_request: Request, exc: HTTPException) -> JSONResponse:
@@ -159,6 +194,7 @@ def create_app(store: Store, rate_per_hour: int, admin_token: str | None = None)
         # next iteration rather than sitting until an unrelated event fires.
         for other in result["peers"]:
             notify_joined(other["id"])
+        _publish_roster(result["pairing_id"])
         return result
 
     @app.get("/v1/me")
@@ -169,6 +205,8 @@ def create_app(store: Store, rate_per_hour: int, admin_token: str | None = None)
             "peer": _peer_public(peer),
             "partner": _peer_public(partner) if partner is not None else None,
             "partner_online": is_online(partner["id"]) if partner is not None else False,
+            "peers": [_peer_public(o) for o in others],
+            "online": [o["id"] for o in others if is_online(o["id"])],
         }
 
     @app.put("/v1/me/mode", status_code=204)
@@ -187,8 +225,32 @@ def create_app(store: Store, rate_per_hour: int, admin_token: str | None = None)
             store.db.execute("UPDATE peers SET delivery = ? WHERE id = ?", (body.delivery, peer["id"]))
         return Response(status_code=204)
 
+    async def _read_json_object(request: Request) -> dict:
+        try:
+            raw_body = await request.json()
+        except Exception:
+            raise HTTPException(status_code=400, detail={"error": "schema_invalid"})
+        if not isinstance(raw_body, dict):
+            raise HTTPException(status_code=400, detail={"error": "schema_invalid"})
+        return raw_body
+
     @app.post("/v1/messages", status_code=201)
     async def send_message_route(request: Request, peer=Depends(auth)):
+        return _do_send(peer, await _read_json_object(request))
+
+    @app.post("/v1/rooms/{pairing_id}/peers/{peer_id}/send", status_code=201)
+    async def send_as_route(
+        pairing_id: str, peer_id: str, request: Request, _admin=Depends(require_admin)
+    ):
+        """Send a message *as* a room member (the room page's compose box,
+        proxied by the viewer). Admin-token gated: no peer token is ever
+        recoverable from the relay."""
+        peer = next((p for p in store.peers_of(pairing_id) if p["id"] == peer_id), None)
+        if peer is None:
+            raise HTTPException(status_code=404, detail={"error": "peer_not_found"})
+        return _do_send(peer, await _read_json_object(request))
+
+    def _do_send(peer, raw_body: dict) -> dict:
         # Order required by the plan: rate limit -> size -> secrets -> schema -> store call.
         ok, retry_after = rate_limiter.hit(peer["id"])
         if not ok:
@@ -200,15 +262,6 @@ def create_app(store: Store, rate_per_hour: int, admin_token: str | None = None)
         # unless the send is a genuinely new, successful one: idempotent
         # retries and failed (4xx/409) sends must not consume rate-limit
         # budget.
-        try:
-            raw_body = await request.json()
-        except Exception:
-            rate_limiter.refund(peer["id"])
-            raise HTTPException(status_code=400, detail={"error": "schema_invalid"})
-        if not isinstance(raw_body, dict):
-            rate_limiter.refund(peer["id"])
-            raise HTTPException(status_code=400, detail={"error": "schema_invalid"})
-
         text = raw_body.get("text")
         if isinstance(text, str):
             if len(text) > MAX_TEXT_LENGTH:
@@ -288,7 +341,31 @@ def create_app(store: Store, rate_per_hour: int, admin_token: str | None = None)
         store.unpair(peer["id"])
         for other in others:
             notify_unpaired(other["id"])
+        _publish_roster(peer["pairing_id"])
         return Response(status_code=204)
+
+    @app.get("/v1/rooms/{pairing_id}/stream")
+    async def room_stream_route(pairing_id: str):
+        """Spectator SSE for the browser room page: roster + message metadata
+        (never bodies or tokens). Open to anyone who knows the pairing id."""
+        if not store.peers_of(pairing_id):
+            raise HTTPException(status_code=404, detail={"error": "room_not_found"})
+
+        async def room_generator():
+            q = subscribe_room(pairing_id)
+            try:
+                yield _roster_event(pairing_id)
+                while True:
+                    yield await q.get()
+            finally:
+                unsubscribe_room(pairing_id, q)
+
+        return EventSourceResponse(
+            room_generator(),
+            ping=25,
+            ping_message_factory=lambda: ServerSentEvent(comment="hb"),
+            headers={"Access-Control-Allow-Origin": "*"},
+        )
 
     @app.get("/v1/stream")
     async def stream_route(request: Request, after_seq: int = 0, peer=Depends(auth)):
@@ -324,7 +401,7 @@ def create_app(store: Store, rate_per_hour: int, admin_token: str | None = None)
                 # read it). A peer that is already paired when it connects
                 # (the joiner, or a creator reconnecting later) already knows
                 # its partner, so this never fires for them.
-                partner_known = bool(store.others_of(peer_id))
+                known = {o["id"] for o in store.others_of(peer_id)}
 
                 # Live loop: every iteration re-derives from the store (never
                 # trusts a stale wake signal) before deciding whether to wait,
@@ -335,6 +412,11 @@ def create_app(store: Store, rate_per_hour: int, admin_token: str | None = None)
                 # happen back to back with no `await` in between the query and
                 # the wait, so nothing can slip through that gap either.
                 while True:
+                    # Grab the wake Event BEFORE any store query or yield: a
+                    # notify() landing during a yield below sets this very
+                    # Event, so the final wait() returns at once instead of
+                    # missing it (e.g. a second joiner arriving mid-yield).
+                    ev = event_for(peer_id)
                     # Only a genuinely 'closed' pairing (via /unpair or an
                     # equivalent explicit close) is reported as 'unpaired'. A
                     # 'pending' pairing -- created but not yet joined -- has no
@@ -345,17 +427,19 @@ def create_app(store: Store, rate_per_hour: int, admin_token: str | None = None)
                     if status == "closed" or status is None:
                         yield {"event": "unpaired", "data": ""}
                         return
-                    if not partner_known:
-                        others = store.others_of(peer_id)
-                        partner = others[0] if others else None
-                        if partner is not None:
-                            partner_known = True
+                    current = store.others_of(peer_id)
+                    current_ids = {o["id"] for o in current}
+                    for o in current:
+                        if o["id"] not in known:
+                            known.add(o["id"])
                             yield {
                                 "event": "paired",
                                 "id": str(last_seq),
-                                "data": json.dumps(_peer_public(partner)),
+                                "data": json.dumps(_peer_public(o)),
                             }
-                    ev = event_for(peer_id)
+                    for gone in sorted(known - current_ids):
+                        known.discard(gone)
+                        yield {"event": "left", "id": str(last_seq), "data": gone}
                     pending = store.list_for(peer_id, last_seq)
                     if pending:
                         for m in pending:
@@ -391,6 +475,8 @@ def create_app(store: Store, rate_per_hour: int, admin_token: str | None = None)
             raise HTTPException(status_code=404, detail={"error": "peer_not_found"})
         for other in others:
             notify_unpaired(other["id"])
+        if others:
+            _publish_roster(others[0]["pairing_id"])
         return Response(status_code=204)
 
     return app
