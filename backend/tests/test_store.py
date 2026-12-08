@@ -259,3 +259,18 @@ def test_reject_one_of_several_pending(paired, store, handoff, update, status_of
     r = store.set_status(m, b.msg_id, "rejected", "busy")
     assert r.type == "rejected" and r.ref_msg_id == b.msg_id
     assert status_of(a) == "delivered" and status_of(c) == "delivered"
+
+
+def test_broadcast_does_not_leak_into_another_room(trio, store):
+    other = store.create_pairing("Zed", "x")
+    store.join_pairing(other["code"], "Yan", "y")
+    _send(store, trio["d"], text="room one only")
+    outsider = other["peer_id"]
+    assert store.list_for(outsider, 0) == []
+
+
+def test_broadcast_status_cannot_be_set_from_another_room(trio, store):
+    other = store.create_pairing("Zed", "x")
+    store.join_pairing(other["code"], "Yan", "y")
+    h = _send(store, trio["d"], type="handoff")
+    assert store.set_status(other["peer_id"], h.msg_id, "accepted") is None

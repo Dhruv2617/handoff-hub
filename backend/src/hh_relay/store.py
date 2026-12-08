@@ -383,8 +383,9 @@ class Store:
     def list_for(self, peer_id: str, after_seq: int, limit: int = 100) -> list[Message]:
         rows = self.db.execute(
             "SELECT * FROM messages WHERE to_peer IN (?, ?) AND from_peer != ? AND seq > ?"
+            " AND pairing_id = (SELECT pairing_id FROM peers WHERE id = ?)"
             " ORDER BY seq ASC LIMIT ?",
-            (peer_id, BROADCAST, peer_id, after_seq, limit),
+            (peer_id, BROADCAST, peer_id, after_seq, peer_id, limit),
         ).fetchall()
         return [_row_to_message(r) for r in rows]
 
@@ -397,8 +398,9 @@ class Store:
     ) -> Message | None:
         with self.db:
             row = self.db.execute(
-                "SELECT * FROM messages WHERE msg_id = ? AND to_peer IN (?, ?) AND from_peer != ?",
-                (msg_id, peer_id, BROADCAST, peer_id),
+                "SELECT * FROM messages WHERE msg_id = ? AND to_peer IN (?, ?) AND from_peer != ?"
+                " AND pairing_id = (SELECT pairing_id FROM peers WHERE id = ?)",
+                (msg_id, peer_id, BROADCAST, peer_id, peer_id),
             ).fetchone()
             if row is None:
                 return None
