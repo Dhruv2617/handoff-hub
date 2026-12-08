@@ -239,7 +239,6 @@
   <div class="stats">
     <div class="stat"><div class="n" id="stat-pairings">--</div><div class="l">active pairings</div></div>
     <div class="stat"><div class="n" id="stat-peers">--</div><div class="l">peers</div></div>
-    <div class="stat"><div class="n" id="stat-open">--</div><div class="l">open questions</div></div>
   </div>
 
   <section>
@@ -252,10 +251,6 @@
     <div id="peers" class="card"></div>
   </section>
 
-  <section>
-    <h2>Questions</h2>
-    <div id="questions" class="card"></div>
-  </section>
 
 </main>
 
@@ -404,10 +399,8 @@ async function refresh() {
     document.getElementById('updated').textContent = 'updated ' + new Date().toLocaleTimeString();
 
     const activePairings = data.pairings.filter(p => p.status === 'active').length;
-    const openQuestions = data.questions.filter(q => q.status === 'open').length;
     document.getElementById('stat-pairings').textContent = activePairings;
     document.getElementById('stat-peers').textContent = data.peers.length;
-    document.getElementById('stat-open').textContent = openQuestions;
 
     document.getElementById('pairings').innerHTML = rooms(
       data.pairings, data.peers,
@@ -417,11 +410,6 @@ async function refresh() {
       data.peers, ['name', 'role', 'prefix', 'mode', 'delivery', 'last_seen'],
       ['Name', 'Role', 'Prefix', 'Mode', 'Delivery', 'Last seen'],
       'No peers yet.'
-    );
-    document.getElementById('questions').innerHTML = table(
-      data.questions, ['question_id', 'asked_by_name', 'feature_id', 'status', 'answer_msg_id'],
-      ['Question', 'Asked by', 'Feature', 'Status', 'Answer'],
-      'No questions yet.'
     );
   } catch (e) {
     document.getElementById('dot').classList.add('down');
