@@ -319,19 +319,20 @@ function roomSlot(peer) {
 }
 
 function roomCard(pairing, peersInRoom) {
-  const a = peersInRoom[0] ?? null;
-  const b = peersInRoom[1] ?? null;
+  // One seat per member (any number); a room that is still filling shows
+  // "Waiting" seats up to two so it never looks empty.
+  const seats = peersInRoom.slice();
+  while (seats.length < 2) seats.push(null);
   return `<div class="room">
     <div class="room-head">
       <span class="home-icon">\u{1F3E0}</span>
       <span class="room-id" title="${pairing.id}">Room ${pairing.id.slice(0, 4)}&hellip;${pairing.id.slice(-4)}</span>
       ${badge(pairing.status)}
+      <a href="/room/${encodeURIComponent(pairing.id)}" title="Open the animated room" style="margin-left:auto;margin-right:6px">Open room</a>
       <button class="icon-btn" title="Delete room" onclick="deleteRoom('${pairing.id}')">\u{1F5D1}</button>
     </div>
-    <div class="room-body">
-      ${roomSlot(a)}
-      <div class="connector">${a && b ? '\u{1F517}' : '⋯'}</div>
-      ${roomSlot(b)}
+    <div class="room-body" style="flex-wrap:wrap;gap:12px">
+      ${seats.map(roomSlot).join('')}
     </div>
   </div>`;
 }

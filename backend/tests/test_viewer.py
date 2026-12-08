@@ -119,5 +119,15 @@ def test_send_proxy_rejects_unsupported_type(view, conn, two_rooms, monkeypatch)
     assert status == 400 and body == {"error": "bad_type"}
 
 
+def test_whoami_resolves_page_owner_and_403s_otherwise(view, conn, two_rooms):
+    a, b = two_rooms
+    assert view.handle_whoami(a["pairing_id"], a["view_token"], conn) == (
+        200,
+        {"peer_id": a["peer_id"], "name": "Dhruv"},
+    )
+    assert view.handle_whoami(a["pairing_id"], b["view_token"], conn) == (403, {"error": "bad_view_token"})
+    assert view.handle_whoami(a["pairing_id"], "", conn) == (403, {"error": "bad_view_token"})
+
+
 def test_public_relay_url_defaults_to_relay_url(view):
     assert view.PUBLIC_RELAY_URL == view.RELAY_URL

@@ -20,6 +20,7 @@ import json
 import os
 import sqlite3
 import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -56,6 +57,15 @@ def resolve_view_token(conn, pairing_id: str, view_token: str) -> dict | None:
     if row is None:
         return None
     return {"peer_id": row[0], "name": row[1]}
+
+
+def handle_whoami(pairing_id: str, view_token: str, conn) -> tuple[int, dict]:
+    """Who does this room page speak as? Lets the page highlight the 'you' seat
+    and decide whether to show the compose bar (no/invalid token = spectator)."""
+    peer = resolve_view_token(conn, pairing_id, view_token)
+    if peer is None:
+        return 403, {"error": "bad_view_token"}
+    return 200, peer
 
 
 def post_json(url: str, headers: dict, body: dict) -> tuple[int, dict]:
@@ -158,6 +168,18 @@ class Handler(BaseHTTPRequestHandler):
             self._json_response(200, {"relay_url": PUBLIC_RELAY_URL})
             return
         parts = path_only.strip("/").split("/")
+        if len(parts) == 4 and parts[:2] == ["api", "room"] and parts[3] == "whoami":
+            query = urllib.parse.parse_qs(self.path.partition("?")[2])
+            token = (query.get("as") or [""])[0]
+            conn = sqlite3.connect(f"file:{DB_PATH}?mode=ro", uri=True)
+            try:
+                status, body = handle_whoami(parts[2], token, conn)
+            except sqlite3.OperationalError as exc:
+                status, body = 503, {"error": str(exc)}
+            finally:
+                conn.close()
+            self._json_response(status, body)
+            return
         if len(parts) == 2 and parts[0] == "room":
             self._file_response(ROOM_HTML, "text/html")
             return

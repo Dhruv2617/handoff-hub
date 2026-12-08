@@ -1,0 +1,300 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Handoff Hub room</title>
+<style>
+  :root {
+    --bg: #0f1722; --panel: #172233; --ink: #e8eef7; --muted: #8fa3bd;
+    --wall: #22324a; --room: #2b4060; --roomlit: #3a5a85; --roof: #b4533c;
+    --accent: #5ec8ff; --ok: #4ade80; --off: #566277; --err: #ff7a7a;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: radial-gradient(1200px 600px at 50% -10%, #1c2c45, var(--bg)); color: var(--ink);
+         font: 14px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; min-height: 100vh; display: flex; flex-direction: column; }
+  header { display: flex; align-items: center; gap: 12px; padding: 12px 20px; }
+  header h1 { font-size: 16px; margin: 0; font-weight: 650; letter-spacing: .2px; }
+  .pill { padding: 3px 10px; border-radius: 999px; background: var(--panel); color: var(--muted); font-size: 12px; }
+  .pill.live { color: var(--ok); }
+  .pill.you { color: var(--accent); }
+  main { flex: 1; display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 16px; padding: 0 20px 12px; }
+  @media (max-width: 900px) { main { grid-template-columns: 1fr; } }
+  #house { width: 100%; height: auto; max-height: calc(100vh - 200px); }
+  aside { background: var(--panel); border-radius: 12px; padding: 12px; overflow: auto; max-height: calc(100vh - 200px); }
+  aside h2 { margin: 0 0 8px; font-size: 12px; text-transform: uppercase; letter-spacing: 1px; color: var(--muted); }
+  .feed-item { padding: 6px 0; border-top: 1px solid #243449; font-size: 12.5px; }
+  .feed-item:first-of-type { border-top: 0; }
+  .feed-item .meta { color: var(--muted); font-size: 11.5px; }
+  .feed-item .body { color: var(--ink); word-break: break-word; }
+  #compose { display: flex; gap: 8px; padding: 10px 20px 18px; align-items: center; }
+  #compose[hidden] { display: none; }
+  #compose select, #compose input, #compose button {
+    background: var(--panel); color: var(--ink); border: 1px solid #2c4060; border-radius: 8px; padding: 9px 11px; font: inherit; }
+  #compose input { flex: 1; min-width: 0; }
+  #compose button { background: var(--accent); color: #06202e; border: 0; font-weight: 650; cursor: pointer; }
+  #compose button:disabled { opacity: .5; cursor: default; }
+  #err { color: var(--err); font-size: 12.5px; padding: 0 20px 10px; min-height: 18px; }
+
+  /* ---- house ---- */
+  .roof { fill: var(--roof); transition: filter .3s; }
+  .roof.pulse { animation: roofpulse .9s ease-out; }
+  @keyframes roofpulse { 0% { filter: brightness(1); } 35% { filter: brightness(1.6) drop-shadow(0 0 14px #ffb48a); } 100% { filter: brightness(1); } }
+  .smoke { fill: #cfd9e6; opacity: 0; animation: smoke 4s ease-out infinite; transform-box: fill-box; transform-origin: center; }
+  .smoke:nth-child(2) { animation-delay: 1.3s; } .smoke:nth-child(3) { animation-delay: 2.6s; }
+  @keyframes smoke { 0% { opacity: 0; transform: translate(0, 0) scale(.5); } 15% { opacity: .55; }
+                     100% { opacity: 0; transform: translate(26px, -90px) scale(2.2); } }
+  .cell { fill: var(--room); stroke: #355079; stroke-width: 2; transition: fill .4s; }
+  .seat.you .cell { stroke: var(--accent); stroke-width: 3.5; }
+  .seat.recv .cell { fill: var(--roomlit); }
+  .window { fill: #263a58; stroke: #4a6a99; stroke-width: 2; transition: fill .3s, filter .3s; }
+  .seat.recv .window, .seat.typing .window { fill: #ffd36b; filter: drop-shadow(0 0 8px #ffd36b); }
+  .head, .torso, .arm { transition: none; }
+  .head { fill: #f2c9a0; } .torso { fill: #4c78b8; } .arm { stroke: #4c78b8; stroke-width: 7; stroke-linecap: round; fill: none; }
+  .person { animation: bob 2.6s ease-in-out infinite; transform-box: fill-box; }
+  @keyframes bob { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-2.5px); } }
+  .seat.typing .person { animation: none; }
+  .seat.typing .arm.a1 { animation: type 0.22s ease-in-out infinite alternate; }
+  .seat.typing .arm.a2 { animation: type 0.22s ease-in-out .11s infinite alternate; }
+  @keyframes type { from { transform: translateY(0) rotate(0deg); } to { transform: translateY(-3px) rotate(-5deg); } }
+  .arm { transform-box: fill-box; transform-origin: left center; }
+  .laptop-base { fill: #8a97a8; } .screen { fill: #0f1c2b; stroke: #8a97a8; stroke-width: 3; }
+  .seat.recv .screen { animation: flash .5s ease-in-out 3; }
+  @keyframes flash { 0%, 100% { fill: #0f1c2b; } 50% { fill: #4fc3f7; } }
+  .line { fill: #3d5a7c; } .seat.typing .line { fill: #6fe3a5; animation: blink .4s steps(2) infinite; }
+  @keyframes blink { 50% { opacity: .25; } }
+  .desk { fill: #7a5a3a; }
+  .name { fill: var(--ink); font-size: 14px; font-weight: 650; text-anchor: middle; }
+  .role { fill: var(--muted); font-size: 11px; text-anchor: middle; }
+  .dot { fill: var(--off); } .dot.on { fill: var(--ok); }
+  .youtag { fill: var(--accent); } .youtext { fill: #06202e; font-size: 10px; font-weight: 800; text-anchor: middle; }
+  .bubble rect { fill: #fff6d6; stroke: #e0b84a; stroke-width: 2; }
+  .bubble text { fill: #3b2f0b; font-size: 13px; font-weight: 650; text-anchor: middle; }
+  @media (prefers-reduced-motion: reduce) { .smoke, .person, .arm, .line { animation: none !important; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>Handoff Hub room</h1>
+  <span class="pill" id="conn">connecting…</span>
+  <span class="pill you" id="you" hidden></span>
+</header>
+<main>
+  <svg id="house" viewBox="0 0 1000 560" role="img" aria-label="Room with one cell per session">
+    <g id="chimney">
+      <rect x="720" y="40" width="46" height="90" fill="#7d3b2b"/>
+      <g id="smokes"><circle class="smoke" cx="743" cy="36" r="12"/><circle class="smoke" cx="743" cy="36" r="12"/><circle class="smoke" cx="743" cy="36" r="12"/></g>
+    </g>
+    <polygon id="roof" class="roof" points="40,172 500,30 960,172"/>
+    <rect x="70" y="172" width="860" height="382" rx="8" fill="var(--wall)" stroke="#355079" stroke-width="3"/>
+    <g id="seats"></g>
+    <g id="bubbles"></g>
+  </svg>
+  <aside><h2>Messages</h2><div id="feed"></div></aside>
+</main>
+<div id="err"></div>
+<form id="compose" hidden>
+  <select id="to" aria-label="Send to"></select>
+  <input id="text" type="text" maxlength="2000" placeholder="Message for the room…" autocomplete="off">
+  <button id="send" type="submit">Send</button>
+</form>
+<script src="/room-logic.js"></script>
+<script>
+(function () {
+  var L = window.RoomLogic;
+  var NS = 'http://www.w3.org/2000/svg';
+  var pairingId = decodeURIComponent(location.pathname.split('/').filter(Boolean)[1] || '');
+  var viewToken = new URLSearchParams(location.search).get('as') || '';
+  var el = function (id) { return document.getElementById(id); };
+
+  var peers = [];          // [{id,name,role,...}] in this room
+  var online = {};         // peer id -> true
+  var me = null;           // {peer_id, name} when `as` resolves
+  var seatEls = {};        // peer id -> <g>
+  var seatPos = {};        // peer id -> {x,y}
+  var messages = [];       // recent messages for the feed
+  var seenSeq = 0;         // highest message seq already animated
+
+  function svg(tag, attrs, parent) {
+    var n = document.createElementNS(NS, tag);
+    for (var k in attrs) n.setAttribute(k, attrs[k]);
+    if (parent) parent.appendChild(n);
+    return n;
+  }
+  function nameOf(id) {
+    for (var i = 0; i < peers.length; i++) if (peers[i].id === id) return peers[i].name;
+    return id === '*' ? 'all' : 'someone';
+  }
+
+  // ---------- seats ----------
+  function renderSeats() {
+    var g = el('seats');
+    g.textContent = '';
+    seatEls = {}; seatPos = {};
+    var pos = L.seatLayout(peers.length);
+    peers.forEach(function (p, i) {
+      var seat = svg('g', { 'class': 'seat' + (me && me.peer_id === p.id ? ' you' : ''), transform: 'translate(' + pos[i].x + ',' + pos[i].y + ')' }, g);
+      seatEls[p.id] = seat; seatPos[p.id] = pos[i];
+      svg('rect', { 'class': 'cell', x: -104, y: -78, width: 208, height: 164, rx: 12 }, seat);
+      svg('rect', { 'class': 'window', x: 62, y: -70, width: 34, height: 26, rx: 3 }, seat);
+      svg('rect', { 'class': 'desk', x: -92, y: 24, width: 184, height: 9, rx: 2 }, seat);
+      svg('rect', { 'class': 'desk', x: -84, y: 33, width: 7, height: 22 }, seat);
+      svg('rect', { 'class': 'desk', x: 77, y: 33, width: 7, height: 22 }, seat);
+      var person = svg('g', { 'class': 'person' }, seat);
+      svg('rect', { 'class': 'torso', x: -64, y: -16, width: 32, height: 42, rx: 9 }, person);
+      svg('circle', { 'class': 'head', cx: -48, cy: -32, r: 13 }, person);
+      svg('path', { 'class': 'arm a1', d: 'M -38 -2 L -6 18' }, person);
+      svg('path', { 'class': 'arm a2', d: 'M -38 6 L -8 22' }, person);
+      svg('rect', { 'class': 'laptop-base', x: -6, y: 20, width: 66, height: 5, rx: 2 }, seat);
+      svg('rect', { 'class': 'screen', x: 6, y: -26, width: 50, height: 46, rx: 3 }, seat);
+      [-16, -7, 2].forEach(function (y, k) { svg('rect', { 'class': 'line', x: 12, y: y, width: 38 - k * 8, height: 3, rx: 1.5 }, seat); });
+      var t = svg('text', { 'class': 'name', x: 0, y: 66 }, seat); t.textContent = p.name;
+      var r = svg('text', { 'class': 'role', x: 0, y: 80 }, seat); r.textContent = p.role || '';
+      svg('circle', { 'class': 'dot' + (online[p.id] ? ' on' : ''), cx: -90, cy: -64, r: 5 }, seat);
+      if (me && me.peer_id === p.id) {
+        svg('rect', { 'class': 'youtag', x: 44, y: 54, width: 34, height: 16, rx: 8 }, seat);
+        var yt = svg('text', { 'class': 'youtext', x: 61, y: 66 }, seat); yt.textContent = 'YOU';
+      }
+    });
+    renderRecipients();
+  }
+  function flag(id, cls, ms) {
+    var s = seatEls[id];
+    if (!s) return;
+    s.classList.add(cls);
+    clearTimeout(s['_t' + cls]);
+    s['_t' + cls] = setTimeout(function () { s.classList.remove(cls); }, ms);
+  }
+
+  // ---------- bubbles ----------
+  function flyBubble(from, to, label, delay, onDone) {
+    var w = Math.max(70, label.length * 7.4 + 22);
+    var b = svg('g', { 'class': 'bubble', opacity: 0 }, el('bubbles'));
+    svg('rect', { x: -w / 2, y: -15, width: w, height: 30, rx: 15 }, b);
+    var t = svg('text', { x: 0, y: 5 }, b); t.textContent = '✉ ' + label;
+    var y0 = from.y - 96, y1 = to.y - 96;
+    var mx = (from.x + to.x) / 2, my = Math.min(y0, y1) - 46;
+    var kf = [
+      { transform: 'translate(' + from.x + 'px,' + (from.y - 40) + 'px) scale(.4)', opacity: 0, offset: 0 },
+      { transform: 'translate(' + from.x + 'px,' + y0 + 'px) scale(1)', opacity: 1, offset: 0.15 },
+      { transform: 'translate(' + mx + 'px,' + my + 'px) scale(1.05)', opacity: 1, offset: 0.55 },
+      { transform: 'translate(' + to.x + 'px,' + y1 + 'px) scale(1)', opacity: 1, offset: 0.88 },
+      { transform: 'translate(' + to.x + 'px,' + (to.y - 40) + 'px) scale(.4)', opacity: 0, offset: 1 }
+    ];
+    var anim = b.animate(kf, { duration: 1500, delay: delay || 0, easing: 'ease-in-out', fill: 'both' });
+    anim.onfinish = function () { b.remove(); if (onDone) onDone(); };
+  }
+  function animateMessage(m) {
+    var from = seatPos[m.from_peer];
+    if (!from) return;
+    flag(m.from_peer, 'typing', 3000);
+    var label = L.describeMessage({ type: m.type, from_name: nameOf(m.from_peer), to_name: m.to_peer === '*' ? null : nameOf(m.to_peer) });
+    if (m.to_peer === '*') {
+      var roof = el('roof'); roof.classList.remove('pulse'); void roof.getBoundingClientRect(); roof.classList.add('pulse');
+      var seats = peers.map(function (p) { return seatPos[p.id]; });
+      // bubblePath() = [sender, ...every other seat]; fan one bubble to each target.
+      var targets = L.bubblePath(from, null, seats).slice(1);
+      targets.forEach(function (pos, i) {
+        var pid = peers.filter(function (p) { return seatPos[p.id] === pos; })[0].id;
+        flyBubble(from, pos, label, 120 * i, function () { flag(pid, 'recv', 1500); });
+      });
+    } else {
+      var to = seatPos[m.to_peer];
+      if (!to) return;
+      flyBubble(from, to, label, 0, function () { flag(m.to_peer, 'recv', 1500); });
+    }
+  }
+
+  // ---------- feed ----------
+  function renderFeed() {
+    var f = el('feed');
+    f.textContent = '';
+    messages.slice(0, 30).forEach(function (m) {
+      var d = document.createElement('div'); d.className = 'feed-item';
+      var meta = document.createElement('div'); meta.className = 'meta';
+      meta.textContent = (m.from_name || nameOf(m.from_peer)) + ' → ' + (m.to_peer === '*' ? 'all' : (m.to_name || nameOf(m.to_peer))) + ' · ' + m.type;
+      var body = document.createElement('div'); body.className = 'body';
+      body.textContent = (m.text || '').slice(0, 160);
+      d.appendChild(meta); d.appendChild(body); f.appendChild(d);
+    });
+  }
+
+  // ---------- compose ----------
+  function renderRecipients() {
+    var sel = el('to'), prev = sel.value;
+    sel.textContent = '';
+    var all = document.createElement('option'); all.value = '*'; all.textContent = 'Everyone'; sel.appendChild(all);
+    peers.forEach(function (p) {
+      if (me && p.id === me.peer_id) return;
+      var o = document.createElement('option'); o.value = p.id; o.textContent = p.name; sel.appendChild(o);
+    });
+    if (prev) sel.value = prev;
+    if (sel.value !== prev) sel.value = '*';
+  }
+  el('compose').addEventListener('submit', function (e) {
+    e.preventDefault();
+    var text = el('text').value.trim();
+    if (!text) return;
+    var btn = el('send');
+    btn.disabled = true; el('err').textContent = '';
+    fetch('/api/room/' + encodeURIComponent(pairingId) + '/send', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ as: viewToken, to: el('to').value, text: text })
+    }).then(function (r) { return r.json().then(function (b) { return { ok: r.ok, body: b }; }); })
+      .then(function (res) {
+        if (res.ok) { el('text').value = ''; refreshState(); }
+        else el('err').textContent = 'Not sent: ' + ((res.body && res.body.error) || 'unknown error');
+      })
+      .catch(function () { el('err').textContent = 'Not sent: viewer unreachable'; })
+      .then(function () { btn.disabled = false; el('text').focus(); });
+  });
+
+  // ---------- data ----------
+  function refreshState() {
+    return fetch('/api/state').then(function (r) { return r.json(); }).then(function (s) {
+      if (!s || !s.peers) return;
+      var mine = s.peers.filter(function (p) { return p.pairing_id === pairingId; });
+      if (mine.length && mine.length !== peers.length) { peers = mine; renderSeats(); }
+      messages = (s.messages || []).filter(function (m) { return m.pairing_id === pairingId; });
+      renderFeed();
+      var top = messages.reduce(function (a, m) { return Math.max(a, m.seq); }, 0);
+      if (!seenSeq) seenSeq = top; // do not replay history on first load
+    }).catch(function () {});
+  }
+  function connect(relayUrl) {
+    var es = new EventSource(relayUrl.replace(/\/+$/, '') + '/v1/rooms/' + encodeURIComponent(pairingId) + '/stream');
+    es.onopen = function () { el('conn').textContent = 'live'; el('conn').className = 'pill live'; };
+    es.onerror = function () { el('conn').textContent = 'reconnecting…'; el('conn').className = 'pill'; };
+    es.addEventListener('roster', function (e) {
+      var d = JSON.parse(e.data);
+      peers = d.peers; online = {};
+      (d.online || []).forEach(function (id) { online[id] = true; });
+      renderSeats();
+    });
+    es.addEventListener('message', function (e) {
+      var m = JSON.parse(e.data);
+      if (m.seq > seenSeq) seenSeq = m.seq;
+      animateMessage(m);
+      refreshState();
+    });
+  }
+  function whoami() {
+    if (!viewToken) return Promise.resolve();
+    return fetch('/api/room/' + encodeURIComponent(pairingId) + '/whoami?as=' + encodeURIComponent(viewToken))
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (b) {
+        if (!b) return;
+        me = b;
+        el('you').hidden = false; el('you').textContent = 'you are ' + b.name;
+        el('compose').hidden = false;
+      }).catch(function () {});
+  }
+
+  whoami().then(refreshState).then(function () { return fetch('/api/config').then(function (r) { return r.json(); }); })
+    .then(function (cfg) { connect(cfg.relay_url); })
+    .catch(function () { el('conn').textContent = 'offline'; });
+  setInterval(refreshState, 3000);
+})();
+</script>
+</body>
+</html>
