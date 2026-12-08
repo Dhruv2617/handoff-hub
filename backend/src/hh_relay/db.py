@@ -23,7 +23,8 @@ CREATE TABLE peers (
     token_hash TEXT NOT NULL,
     mode TEXT NOT NULL DEFAULT 'manual',
     last_seen REAL,
-    delivery TEXT NOT NULL DEFAULT 'unknown'
+    delivery TEXT NOT NULL DEFAULT 'unknown',
+    view_token_hash TEXT
 );
 
 CREATE TABLE messages (
@@ -88,3 +89,6 @@ def _migrate(conn: sqlite3.Connection) -> None:
     if "delivery" not in columns:
         with conn:
             conn.execute("ALTER TABLE peers ADD COLUMN delivery TEXT NOT NULL DEFAULT 'unknown'")
+    if "view_token_hash" not in columns:
+        with conn:
+            conn.execute("ALTER TABLE peers ADD COLUMN view_token_hash TEXT")

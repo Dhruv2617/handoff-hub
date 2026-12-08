@@ -1,10 +1,11 @@
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field, model_validator
 
 MessageType = Literal["handoff", "question", "reply", "update", "done", "rejected"]
 Mode = Literal["manual", "auto"]
-Role = Literal["backend", "frontend", "other"]
+Role = Annotated[str, Field(max_length=40)]
+BROADCAST = "*"
 
 
 class SendInput(BaseModel):
@@ -14,6 +15,7 @@ class SendInput(BaseModel):
     in_reply_to: str | None = None
     wait: bool | None = None
     supersedes: str | None = None
+    to: str | None = None
     client_msg_id: str
 
     @model_validator(mode="after")

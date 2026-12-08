@@ -94,6 +94,26 @@ def test_feature_closes_after_both_done(paired, mark_done, update):
         update(d, "too late")
 
 
+def test_migrate_adds_view_token_column(tmp_path):
+    import sqlite3
+
+    from hh_relay.db import open_db
+
+    path = str(tmp_path / "old.db")
+    conn = sqlite3.connect(path)
+    conn.executescript(
+        "CREATE TABLE pairings (id TEXT PRIMARY KEY, status TEXT NOT NULL, created_at REAL NOT NULL);"
+        "CREATE TABLE peers (id TEXT PRIMARY KEY, pairing_id TEXT NOT NULL, name TEXT NOT NULL,"
+        " role TEXT NOT NULL, prefix TEXT NOT NULL, token_hash TEXT NOT NULL,"
+        " mode TEXT NOT NULL DEFAULT 'manual', last_seen REAL, delivery TEXT NOT NULL DEFAULT 'unknown');"
+    )
+    conn.commit()
+    conn.close()
+    migrated = open_db(path)
+    columns = {r["name"] for r in migrated.execute("PRAGMA table_info(peers)")}
+    assert "view_token_hash" in columns
+
+
 def test_reject_one_of_several_pending(paired, store, handoff, update, status_of):
     d, m = paired
     a, b, c = handoff(d), update(d), update(d)

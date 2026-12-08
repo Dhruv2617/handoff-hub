@@ -23,3 +23,21 @@ def test_rejected_not_client_settable():
 def test_text_too_long():
     with pytest.raises(ValidationError):
         SendInput(type="question", feature_id="f", text="a" * 32001, client_msg_id=new_ulid())
+
+
+def test_role_is_free_form():
+    from pydantic import TypeAdapter
+
+    from hh_relay.schema import Role
+
+    ta = TypeAdapter(Role)
+    assert ta.validate_python("designer") == "designer"
+    assert ta.validate_python("") == ""
+    with pytest.raises(ValidationError):
+        ta.validate_python("x" * 41)
+
+
+def test_send_input_to_defaults_none_and_accepts_value():
+    base = dict(type="update", feature_id="f", text="x", client_msg_id=new_ulid())
+    assert SendInput(**base).to is None
+    assert SendInput(**base, to="abc").to == "abc"
