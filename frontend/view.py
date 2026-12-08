@@ -65,15 +65,16 @@ def handle_whoami(pairing_id: str, view_token: str, conn) -> tuple[int, dict]:
     peer = resolve_view_token(conn, pairing_id, view_token)
     if peer is None:
         return 403, {"error": "bad_view_token"}
-    return 200, peer
+    row = conn.execute("SELECT mode FROM peers WHERE id = ?", (peer["peer_id"],)).fetchone()
+    return 200, {**peer, "mode": row[0] if row else "manual"}
 
 
-def post_json(url: str, headers: dict, body: dict) -> tuple[int, dict]:
-    """POST JSON, returning (status, parsed body) for any HTTP status."""
+def post_json(url: str, headers: dict, body: dict, method: str = "POST") -> tuple[int, dict]:
+    """Send JSON, returning (status, parsed body) for any HTTP status."""
     req = urllib.request.Request(
         url,
         data=json.dumps(body).encode(),
-        method="POST",
+        method=method,
         headers={"Content-Type": "application/json", **headers},
     )
     try:
@@ -110,6 +111,28 @@ def handle_send(pairing_id: str, payload: dict, conn, post_fn) -> tuple[int, dic
         body["to"] = to
     url = f"{RELAY_URL}/v1/rooms/{pairing_id}/peers/{peer['peer_id']}/send"
     return post_fn(url, {"X-Admin-Token": ADMIN_TOKEN}, body)
+
+
+def put_json(url: str, headers: dict, body: dict) -> tuple[int, dict]:
+    return post_json(url, headers, body, method="PUT")
+
+
+def handle_set_mode(pairing_id: str, payload: dict, conn, put_fn) -> tuple[int, dict]:
+    """Core of POST /api/room/<id>/mode: switch the page owner between manual
+    (ask before acting) and auto (accept immediately). The relay stores it and
+    the member's connector reads it back."""
+    peer = resolve_view_token(conn, pairing_id, str(payload.get("as", "")))
+    if peer is None:
+        return 403, {"error": "bad_view_token"}
+    if not ADMIN_TOKEN:
+        return 503, {"error": "admin_disabled"}
+    mode = payload.get("mode")
+    if mode not in ("auto", "manual"):
+        return 400, {"error": "bad_mode"}
+    url = f"{RELAY_URL}/v1/rooms/{pairing_id}/peers/{peer['peer_id']}/mode"
+    status, body = put_fn(url, {"X-Admin-Token": ADMIN_TOKEN}, {"mode": mode})
+    # The relay answers 204 (no body); a 204 must not carry one, so report 200.
+    return (200, {"mode": mode}) if status == 204 else (status, body)
 
 
 def fetch_state() -> dict:
@@ -193,7 +216,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         # /api/room/<pairing_id>/send -> relay POST /v1/rooms/<id>/peers/<peer>/send
         parts = self.path.split("?", 1)[0].strip("/").split("/")
-        if len(parts) == 4 and parts[:2] == ["api", "room"] and parts[3] == "send":
+        if len(parts) == 4 and parts[:2] == ["api", "room"] and parts[3] in ("send", "mode"):
             try:
                 length = int(self.headers.get("Content-Length", "0"))
                 payload = json.loads(self.rfile.read(length) or b"{}")
@@ -204,7 +227,10 @@ class Handler(BaseHTTPRequestHandler):
                 return
             conn = sqlite3.connect(f"file:{DB_PATH}?mode=ro", uri=True)
             try:
-                status, body = handle_send(parts[2], payload, conn, post_json)
+                if parts[3] == "mode":
+                    status, body = handle_set_mode(parts[2], payload, conn, put_json)
+                else:
+                    status, body = handle_send(parts[2], payload, conn, post_json)
             except sqlite3.OperationalError as exc:
                 status, body = 503, {"error": str(exc)}
             finally:

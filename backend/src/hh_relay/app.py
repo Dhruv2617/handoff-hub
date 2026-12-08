@@ -215,6 +215,19 @@ def create_app(store: Store, rate_per_hour: int, admin_token: str | None = None)
             store.db.execute("UPDATE peers SET mode = ? WHERE id = ?", (body.mode, peer["id"]))
         return Response(status_code=204)
 
+    @app.put("/v1/rooms/{pairing_id}/peers/{peer_id}/mode", status_code=204)
+    async def set_mode_as_route(
+        pairing_id: str, peer_id: str, body: _ModeBody, _admin=Depends(require_admin)
+    ):
+        """Set a member's accept mode from the room page (proxied by the viewer,
+        admin-token gated). The connector re-reads the mode from the relay."""
+        if not any(p["id"] == peer_id for p in store.peers_of(pairing_id)):
+            raise HTTPException(status_code=404, detail={"error": "peer_not_found"})
+        with store.db:
+            store.db.execute("UPDATE peers SET mode = ? WHERE id = ?", (body.mode, peer_id))
+        _publish_roster(pairing_id)
+        return Response(status_code=204)
+
     @app.put("/v1/me/delivery", status_code=204)
     async def set_delivery_route(body: _DeliveryBody, peer=Depends(auth)):
         # Self-reported by the connector once it knows which path it's using

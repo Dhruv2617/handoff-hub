@@ -205,6 +205,17 @@ describe('buildTools', () => {
     expect(currentState).not.toBeNull();
   });
 
+  test('pair_create with no name picks a random display name, not a real identity', async () => {
+    currentState = null;
+    fakeClient.createPairing.mockClear();
+    fakeClient.createPairing.mockResolvedValue({
+      pairing_id: 'p1', code: 'ABCD-EFGH', expires_at: 0, peer_id: 'peerA', peer_token: 'tok', prefix: 'D', view_token: 'vt1',
+    });
+    await call('pair_create', {});
+    const [name] = fakeClient.createPairing.mock.calls[0]!;
+    expect(name).toMatch(/^[A-Z][a-z]+ [A-Z][a-z]+$/);
+  });
+
   test('pair_create returns code and room URL', async () => {
     currentState = null;
     fakeClient.createPairing.mockResolvedValue({

@@ -105,6 +105,20 @@ export function resolveRecipient(
 // overdue flag resets, not that the question itself is lost.
 type OpenQuestion = { question_id: string; askedAt: number };
 
+// Receivers are other AI sessions with none of your context; the text you send is
+// all they get. Shown in the descriptions of every tool that sends a message.
+const SELF_CONTAINED =
+  'Write the text so the receiving AI session can act on it with no other context: say who you are and what you are working on, give the background, the exact request, and how to answer.';
+
+const ADJECTIVES = ['Amber', 'Brisk', 'Calm', 'Dapper', 'Eager', 'Fuzzy', 'Gentle', 'Happy', 'Jolly', 'Keen', 'Lucky', 'Mellow', 'Nimble', 'Plucky', 'Quiet', 'Rosy', 'Sunny', 'Witty', 'Zesty', 'Bold'];
+const ANIMALS = ['Fox', 'Otter', 'Panda', 'Heron', 'Lynx', 'Koala', 'Falcon', 'Gecko', 'Badger', 'Finch', 'Wombat', 'Raven', 'Moose', 'Newt', 'Quokka', 'Tapir', 'Yak', 'Robin', 'Ibex', 'Seal'];
+
+/** A friendly random display name, so members are told apart without exposing real identities. */
+export function randomName(): string {
+  const pick = <T,>(xs: T[]): T => xs[Math.floor(Math.random() * xs.length)]!;
+  return `${pick(ADJECTIVES)} ${pick(ANIMALS)}`;
+}
+
 export function buildTools(deps: ToolDeps): Tool[] {
   const openQuestions = new Map<string, OpenQuestion>();
 
@@ -158,9 +172,9 @@ export function buildTools(deps: ToolDeps): Tool[] {
       name: 'pair_create',
       description:
         'Create a room and get a code others can use to join it. Returns the code and your room page URL.',
-      inputSchema: z.object({ name: z.string(), role: Role.optional() }),
-      handler: guard(false, async (_s, args: { name: string; role?: string }) => {
-        const res = await deps.client().createPairing(args.name, args.role ?? 'member');
+      inputSchema: z.object({ name: z.string().optional(), role: Role.optional() }),
+      handler: guard(false, async (_s, args: { name?: string; role?: string }) => {
+        const res = await deps.client().createPairing(args.name || randomName(), args.role ?? 'member');
         const relayUrl = defaultRelayUrl();
         const url = viewerUrl(relayUrl, res.pairing_id, res.view_token);
         const state: SessionState = {
@@ -185,9 +199,9 @@ export function buildTools(deps: ToolDeps): Tool[] {
     {
       name: 'pair_join',
       description: 'Join a room with its code. Returns who is in it and your room page URL.',
-      inputSchema: z.object({ code: z.string(), name: z.string(), role: Role.optional() }),
-      handler: guard(false, async (_s, args: { code: string; name: string; role?: string }) => {
-        const res = await deps.client().joinPairing(args.code, args.name, args.role ?? 'member');
+      inputSchema: z.object({ code: z.string(), name: z.string().optional(), role: Role.optional() }),
+      handler: guard(false, async (_s, args: { code: string; name?: string; role?: string }) => {
+        const res = await deps.client().joinPairing(args.code, args.name || randomName(), args.role ?? 'member');
         const relayUrl = defaultRelayUrl();
         const url = viewerUrl(relayUrl, res.pairing_id, res.view_token);
         const peers: SessionState['peers'] = {};
@@ -253,7 +267,7 @@ export function buildTools(deps: ToolDeps): Tool[] {
     },
     {
       name: 'send_handoff',
-      description: 'Send a handoff to the room (omit "to") or to one member by name.',
+      description: SELF_CONTAINED + ' Send a handoff to the room (omit "to") or to one member by name: the task, relevant files/decisions, and what done looks like.',
       inputSchema: z.object({ text: z.string(), to: z.string().optional() }),
       handler: guard(true, async (s, args: { text: string; to?: string }) => {
         const state = s as SessionState;
@@ -264,7 +278,7 @@ export function buildTools(deps: ToolDeps): Tool[] {
     },
     {
       name: 'ask',
-      description: 'Ask the room (omit "to") or one member a question. Returns the question_id.',
+      description: SELF_CONTAINED + ' Ask the room (omit "to") or one member a question. Include why you ask and the form of answer you need. Returns the question_id.',
       inputSchema: z.object({ question: z.string(), wait: z.boolean().optional(), to: z.string().optional() }),
       handler: guard(true, async (s, args: { question: string; wait?: boolean; to?: string }) => {
         const state = s as SessionState;
@@ -305,7 +319,7 @@ export function buildTools(deps: ToolDeps): Tool[] {
     },
     {
       name: 'send_update',
-      description: 'Send a progress update to the room (omit "to") or to one member by name.',
+      description: SELF_CONTAINED + ' Send a progress update to the room (omit "to") or to one member by name.',
       inputSchema: z.object({ text: z.string(), to: z.string().optional() }),
       handler: guard(true, async (s, args: { text: string; to?: string }) => {
         const state = s as SessionState;

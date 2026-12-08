@@ -351,6 +351,11 @@ function formatPush(msg, ctx) {
     if (msg.type === "handoff") {
       content += "\n\nThis is a handoff from your paired session: start work on it now.";
     }
+    if (msg.type === "question" && msg.question_id) {
+      content += `
+
+Answer this with the reply tool (in_reply_to: "${msg.question_id}"), giving full context in your answer.`;
+    }
   } else {
     const questionPart = msg.question_id ? ` (question ${msg.question_id})` : "";
     content = `You have a new ${msg.type} message${questionPart} from ${ctx.partnerName}. Call accept_message("${msg.msg_id}") to see it, or reject_message("${msg.msg_id}", reason) to decline it.`;
@@ -421,7 +426,7 @@ async function main() {
       for (const p of me.peers) {
         peers[p.id] = { name: p.name, role: p.role };
       }
-      saveState(cwd, { ...fresh, peers }, sessionId);
+      saveState(cwd, { ...fresh, peers, mode: me.peer?.mode ?? fresh.mode }, sessionId);
     } catch {
     }
     const messages = await client.wait(state.lastSeenSeq, timeoutSeconds);

@@ -18,6 +18,9 @@
   .pill { padding: 3px 10px; border-radius: 999px; background: var(--panel); color: var(--muted); font-size: 12px; }
   .pill.live { color: var(--ok); }
   .pill.you { color: var(--accent); }
+  .modebox { margin-left: auto; display: flex; align-items: center; gap: 8px; }
+  .modebox[hidden] { display: none; }
+  .modebox select { background: var(--bg); color: var(--ink); border: 1px solid #2c4060; border-radius: 6px; padding: 3px 6px; font: inherit; }
   main { flex: 1; display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 16px; padding: 0 20px 12px; }
   @media (max-width: 900px) { main { grid-template-columns: 1fr; } }
   #house { width: 100%; height: auto; max-height: calc(100vh - 200px); }
@@ -78,6 +81,13 @@
   <h1>Handoff Hub room</h1>
   <span class="pill" id="conn">connecting…</span>
   <span class="pill you" id="you" hidden></span>
+  <label class="pill modebox" id="modebox" hidden title="Manual: your Claude asks you before acting on a question or handoff. Auto: it acts right away.">
+    Incoming messages:
+    <select id="mode" aria-label="Accept mode">
+      <option value="manual">Ask me first (manual)</option>
+      <option value="auto">Accept automatically (auto)</option>
+    </select>
+  </label>
 </header>
 <main>
   <svg id="house" viewBox="0 0 1000 560" role="img" aria-label="Room with one cell per session">
@@ -149,7 +159,7 @@
       svg('rect', { 'class': 'screen', x: 6, y: -26, width: 50, height: 46, rx: 3 }, seat);
       [-16, -7, 2].forEach(function (y, k) { svg('rect', { 'class': 'line', x: 12, y: y, width: 38 - k * 8, height: 3, rx: 1.5 }, seat); });
       var t = svg('text', { 'class': 'name', x: 0, y: 66 }, seat); t.textContent = p.name;
-      var r = svg('text', { 'class': 'role', x: 0, y: 80 }, seat); r.textContent = p.role || '';
+      var r = svg('text', { 'class': 'role', x: 0, y: 80 }, seat); r.textContent = (p.role && p.role !== 'member') ? p.role : '';
       svg('circle', { 'class': 'dot' + (online[p.id] ? ' on' : ''), cx: -90, cy: -64, r: 5 }, seat);
       if (me && me.peer_id === p.id) {
         svg('rect', { 'class': 'youtag', x: 44, y: 54, width: 34, height: 16, rx: 8 }, seat);
@@ -268,6 +278,7 @@
     es.addEventListener('roster', function (e) {
       var d = JSON.parse(e.data);
       peers = d.peers; online = {};
+      if (me) peers.forEach(function (p) { if (p.id === me.peer_id && p.mode) el('mode').value = p.mode; });
       (d.online || []).forEach(function (id) { online[id] = true; });
       renderSeats();
     });
@@ -278,6 +289,19 @@
       refreshState();
     });
   }
+  el('mode').addEventListener('change', function () {
+    var sel = el('mode'), want = sel.value;
+    el('err').textContent = '';
+    fetch('/api/room/' + encodeURIComponent(pairingId) + '/mode', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ as: viewToken, mode: want })
+    }).then(function (r) {
+      if (!r.ok) throw new Error('rejected');
+    }).catch(function () {
+      el('err').textContent = 'Could not change the accept mode.';
+      sel.value = want === 'auto' ? 'manual' : 'auto';
+    });
+  });
   function whoami() {
     if (!viewToken) return Promise.resolve();
     return fetch('/api/room/' + encodeURIComponent(pairingId) + '/whoami?as=' + encodeURIComponent(viewToken))
@@ -287,6 +311,8 @@
         me = b;
         el('you').hidden = false; el('you').textContent = 'you are ' + b.name;
         el('compose').hidden = false;
+        el('modebox').hidden = false;
+        el('mode').value = b.mode || 'manual';
       }).catch(function () {});
   }
 

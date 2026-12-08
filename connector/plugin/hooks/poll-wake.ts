@@ -78,7 +78,7 @@ async function main(): Promise<void> {
       for (const p of me.peers) {
         peers[p.id] = { name: p.name, role: p.role };
       }
-      saveState(cwd, { ...fresh, peers }, sessionId);
+      saveState(cwd, { ...fresh, peers, mode: me.peer?.mode ?? fresh.mode }, sessionId);
     } catch {
       // keep the saved roster
     }

@@ -196,3 +196,36 @@ def test_send_as_still_blocks_secrets(admin_client):
     room = _room(admin_client, extra=1)
     r = _send_as(admin_client, room, 0, admin_auth(), text="key sk-ant-api03-" + "a" * 40)
     assert r.status_code in (422, 400)
+
+
+def _set_mode_as(client, room, peer_index, headers, mode):
+    peer = room["peers"][peer_index]
+    return client.put(
+        f"/v1/rooms/{room['pairing_id']}/peers/{peer['id']}/mode", headers=headers, json={"mode": mode}
+    )
+
+
+def test_set_mode_as_requires_admin_token(admin_client):
+    room = _room(admin_client, extra=1)
+    assert _set_mode_as(admin_client, room, 0, {}, "auto").status_code == 401
+
+
+def test_set_mode_as_changes_the_peers_mode(admin_client):
+    room = _room(admin_client, extra=1)
+    assert _set_mode_as(admin_client, room, 0, admin_auth(), "auto").status_code == 204
+    me = admin_client.get("/v1/me", headers=auth(room["peers"][0]["token"])).json()
+    assert me["peer"]["mode"] == "auto"
+    other = admin_client.get("/v1/me", headers=auth(room["peers"][1]["token"])).json()
+    assert other["peer"]["mode"] == "manual"
+
+
+def test_set_mode_as_rejects_bad_mode_and_wrong_pairing(admin_client):
+    room = _room(admin_client, extra=1)
+    other = _room(admin_client, extra=1)
+    assert _set_mode_as(admin_client, room, 0, admin_auth(), "bogus").status_code == 400
+    r = admin_client.put(
+        f"/v1/rooms/{room['pairing_id']}/peers/{other['peers'][0]['id']}/mode",
+        headers=admin_auth(),
+        json={"mode": "auto"},
+    )
+    assert r.status_code == 404

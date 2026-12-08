@@ -35,6 +35,9 @@ export function formatPush(msg: Message, ctx: PushContext): FormattedPush {
     if (msg.type === 'handoff') {
       content += '\n\nThis is a handoff from your paired session: start work on it now.';
     }
+    if (msg.type === 'question' && msg.question_id) {
+      content += `\n\nAnswer this with the reply tool (in_reply_to: "${msg.question_id}"), giving full context in your answer.`;
+    }
   } else {
     const questionPart = msg.question_id ? ` (question ${msg.question_id})` : '';
     content =

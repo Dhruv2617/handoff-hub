@@ -123,7 +123,7 @@ def test_whoami_resolves_page_owner_and_403s_otherwise(view, conn, two_rooms):
     a, b = two_rooms
     assert view.handle_whoami(a["pairing_id"], a["view_token"], conn) == (
         200,
-        {"peer_id": a["peer_id"], "name": "Dhruv"},
+        {"peer_id": a["peer_id"], "name": "Dhruv", "mode": "manual"},
     )
     assert view.handle_whoami(a["pairing_id"], b["view_token"], conn) == (403, {"error": "bad_view_token"})
     assert view.handle_whoami(a["pairing_id"], "", conn) == (403, {"error": "bad_view_token"})
@@ -131,3 +131,36 @@ def test_whoami_resolves_page_owner_and_403s_otherwise(view, conn, two_rooms):
 
 def test_public_relay_url_defaults_to_relay_url(view):
     assert view.PUBLIC_RELAY_URL == view.RELAY_URL
+
+
+def test_mode_proxy_403_for_bad_token_and_400_for_bad_mode(view, conn, two_rooms, monkeypatch):
+    a, b = two_rooms
+    monkeypatch.setattr(view, "ADMIN_TOKEN", "adm")
+    calls = []
+    fake = lambda *x: calls.append(x) or (204, {})
+    assert view.handle_set_mode(a["pairing_id"], {"as": b["view_token"], "mode": "auto"}, conn, fake) == (
+        403,
+        {"error": "bad_view_token"},
+    )
+    assert view.handle_set_mode(a["pairing_id"], {"as": a["view_token"], "mode": "x"}, conn, fake) == (
+        400,
+        {"error": "bad_mode"},
+    )
+    assert calls == []
+
+
+def test_mode_proxy_forwards_admin_put_for_the_page_owner(view, conn, two_rooms, monkeypatch):
+    a, _ = two_rooms
+    monkeypatch.setattr(view, "ADMIN_TOKEN", "adm")
+    monkeypatch.setattr(view, "RELAY_URL", "http://relay.test")
+    seen = {}
+
+    def fake_put(url, headers, body):
+        seen.update(url=url, headers=headers, body=body)
+        return 204, {}
+
+    status, body = view.handle_set_mode(a["pairing_id"], {"as": a["view_token"], "mode": "auto"}, conn, fake_put)
+    assert (status, body) == (200, {"mode": "auto"})
+    assert seen["url"] == f"http://relay.test/v1/rooms/{a['pairing_id']}/peers/{a['peer_id']}/mode"
+    assert seen["headers"]["X-Admin-Token"] == "adm"
+    assert seen["body"] == {"mode": "auto"}

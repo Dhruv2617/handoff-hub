@@ -110,3 +110,16 @@ describe('formatPush', () => {
     expect(p.meta.resume).toBeUndefined();
   });
 });
+
+describe('formatPush question hint', () => {
+  test('an auto-accepted question tells the receiver how to answer', () => {
+    const msg = {
+      msg_id: 'm1', pairing_id: 'p', from_peer: 'a', to_peer: '*', feature_id: 'f', type: 'question',
+      text: 'draw a rose', seq: 1, question_id: 'D-Q1', in_reply_to: null, ref_msg_id: null, wait: null,
+      supersedes: null, status: 'delivered', created_at: '',
+    } as never;
+    const out = formatPush(msg, { mode: 'auto', partnerName: 'Amber Fox' });
+    expect(out.content).toContain('draw a rose');
+    expect(out.content).toContain('reply tool (in_reply_to: "D-Q1")');
+  });
+});

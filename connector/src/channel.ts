@@ -47,9 +47,21 @@ export function startChannel(deps: ChannelDeps): { stop(): void } {
   };
 
   const handleMessage = async (msg: Message): Promise<void> => {
-    const state = deps.getState();
+    let state = deps.getState();
     if (msg.seq <= state.lastSeenSeq) {
       return;
+    }
+    // The room page can flip this member between manual and auto, so the relay
+    // holds the truth. Best-effort: on failure keep the last known mode.
+    try {
+      const me = await deps.client.me();
+      const relayMode = me.peer?.mode;
+      if (relayMode && relayMode !== state.mode) {
+        state = { ...state, mode: relayMode };
+        deps.save(state);
+      }
+    } catch {
+      // keep local mode
     }
 
     let pending = state.pending;
@@ -145,7 +157,8 @@ export function startChannel(deps: ChannelDeps): { stop(): void } {
         for (const p of me.peers) {
           peers[p.id] = { name: p.name, role: p.role };
         }
-        deps.save({ ...deps.getState(), peers });
+        const current = deps.getState();
+        deps.save({ ...current, peers, mode: me.peer?.mode ?? current.mode });
       })
       .catch(() => {
         // Best-effort; the event stream keeps the roster roughly current.

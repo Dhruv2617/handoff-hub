@@ -187,6 +187,25 @@ describe('startChannel', () => {
     expect(st.peers.peerB).toBeDefined();
   });
 
+  test('mode set on the room page (auto) wins over the local manual mode', async () => {
+    st.mode = 'manual';
+    fakeClient.me.mockResolvedValueOnce({ peer: { mode: 'auto' }, peers: [] });
+    onMessageCb(question('D-Q1'));
+    await tick();
+    expect(fakeClient.setStatus).toHaveBeenCalledWith(expect.any(String), 'accepted', undefined);
+    expect(st.pending).toEqual({});
+    expect(st.mode).toBe('auto');
+  });
+
+  test('mode set on the room page (manual) gates a question even when local mode is auto', async () => {
+    st.mode = 'auto';
+    fakeClient.me.mockResolvedValueOnce({ peer: { mode: 'manual' }, peers: [] });
+    const q = question('D-Q2');
+    onMessageCb(q);
+    await tick();
+    expect(Object.keys(st.pending)).toEqual([q.msg_id]);
+  });
+
   test('stream open resyncs the roster from /v1/me', async () => {
     st.peers = { stale: { name: 'Gone', role: 'x' } };
     fakeClient.me.mockResolvedValueOnce({
