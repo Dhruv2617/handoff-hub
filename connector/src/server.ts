@@ -18,6 +18,7 @@ import { RelayClient } from './relay-client.js';
 import { acquireLock, defaultRelayUrl, loadState, saveState, stateFile, type SessionState } from './state.js';
 import { buildTools, type Tool } from './tools.js';
 import { startChannel } from './channel.js';
+import { launchedWithChannel } from './channel-flag.js';
 
 export const CAPABILITIES: ServerCapabilities = {
   tools: {},
@@ -222,6 +223,7 @@ export function createServer(opts: { cwd?: string } = {}): HandoffHubServer {
     // launched Claude Code with --dangerously-load-development-channels.
     channelSupported =
       process.env.HANDOFF_HUB_CHANNEL === '1' ||
+      launchedWithChannel() ||
       Boolean((caps?.experimental as Record<string, unknown> | undefined)?.['claude/channel']);
     // restartChannel() persists channelSupported onto whatever state exists
     // right now (if any) -- and does so again, correctly, after a later

@@ -5,6 +5,12 @@ import path from 'node:path';
 
 const startChannelMock = vi.fn(() => ({ stop: vi.fn() }));
 
+// Hermetic: never inspect the real process tree of whoever runs the tests.
+const launchedWithChannelMock = vi.fn(() => false);
+vi.mock('../src/channel-flag.js', () => ({
+  launchedWithChannel: () => launchedWithChannelMock(),
+}));
+
 vi.mock('../src/channel.js', () => ({
   startChannel: (...args: unknown[]) => startChannelMock(...args),
 }));
@@ -70,6 +76,8 @@ beforeEach(() => {
   process.env.CLAUDE_CODE_SESSION_ID = TEST_SESSION_ID;
   cwd = mkdtempSync(path.join(tmpdir(), 'hh-cwd-'));
   startChannelMock.mockClear();
+  launchedWithChannelMock.mockReset();
+  launchedWithChannelMock.mockReturnValue(false);
   setDeliveryMock.mockClear();
 });
 
@@ -194,6 +202,20 @@ describe('createServer / state written by the Stop-hook poller', () => {
 describe('createServer / explicit channel opt-in (HANDOFF_HUB_CHANNEL=1)', () => {
   test('keeps the channel on and persists channelSupported=true even when the client declares no channel capability', async () => {
     process.env.HANDOFF_HUB_CHANNEL = '1';
+    saveState(cwd, baseState(), TEST_SESSION_ID);
+    const { createServer } = await import('../src/server.js');
+    const created = createServer({ cwd });
+    vi.spyOn(created.server, 'getClientCapabilities').mockReturnValue({ experimental: {} });
+    created.server.oninitialized?.();
+    expect(loadState(cwd, TEST_SESSION_ID)?.channelSupported).toBe(true);
+    expect(setDeliveryMock).toHaveBeenLastCalledWith('channel');
+    created.stop();
+  });
+});
+
+describe('createServer / launch-flag detection', () => {
+  test('channel mode is switched on when Claude Code was launched with the channel flag, with no env var', async () => {
+    launchedWithChannelMock.mockReturnValue(true);
     saveState(cwd, baseState(), TEST_SESSION_ID);
     const { createServer } = await import('../src/server.js');
     const created = createServer({ cwd });

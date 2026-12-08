@@ -257,14 +257,16 @@ operator should run through and fill in; none of it has been executed yet:
 ## Real-time delivery (channels)
 
 By default an idle session is woken by a Stop hook that long-polls the relay.
-For true push, start Claude Code with channels enabled and tell the plugin:
+For true push, start Claude Code with the channel flag; the plugin detects the
+flag on its own (it reads Claude Code's launch arguments), no variable needed:
 
 ```bash
-alias claude-hub='HANDOFF_HUB_CHANNEL=1 claude --dangerously-load-development-channels plugin:handoff-hub@handoff-hub'
+alias claude-hub='claude --dangerously-load-development-channels plugin:handoff-hub@handoff-hub'
 ```
 
 Notes (from Claude Code's channels docs, a research preview): the flag is
-interactive-only; on Team/Enterprise plans an Owner must enable Channels in
-organisation settings; Claude Code never reports whether it accepted a channel,
-so `HANDOFF_HUB_CHANNEL=1` is the explicit opt-in. Sessions started without it
-keep using the Stop-hook fallback.
+interactive-only and cannot be enabled from a plugin or a settings file; on
+Team/Enterprise plans an Owner must enable Channels in organisation settings.
+Claude Code never reports whether it accepted a channel, so detection uses the
+launch flag. `HANDOFF_HUB_CHANNEL=1` forces channel mode if detection fails.
+Sessions started without the flag keep using the Stop-hook fallback.

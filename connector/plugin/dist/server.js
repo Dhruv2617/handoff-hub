@@ -21585,6 +21585,35 @@ function startChannel(deps) {
   };
 }
 
+// src/channel-flag.ts
+var import_node_child_process = require("node:child_process");
+var FLAG = /--(?:dangerously-load-development-channels|channels)\b/;
+function argsEnableChannel(args) {
+  return FLAG.test(args) && args.includes("plugin:handoff-hub");
+}
+function psLookup(pid) {
+  try {
+    const out = (0, import_node_child_process.execFileSync)("ps", ["-o", "ppid=,args=", "-p", String(pid)], {
+      encoding: "utf8",
+      timeout: 2e3
+    }).trim();
+    const m = /^(\d+)\s+(.*)$/s.exec(out);
+    return m ? { ppid: Number(m[1]), args: m[2] } : null;
+  } catch {
+    return null;
+  }
+}
+function launchedWithChannel(startPid = process.pid, lookup = psLookup) {
+  let pid = startPid;
+  for (let depth = 0; depth < 6 && pid > 1; depth++) {
+    const info = lookup(pid);
+    if (!info) return false;
+    if (argsEnableChannel(info.args)) return true;
+    pid = info.ppid;
+  }
+  return false;
+}
+
 // src/server.ts
 var import_meta = {};
 var CAPABILITIES = {
@@ -21700,7 +21729,7 @@ function createServer(opts = {}) {
   });
   server.oninitialized = () => {
     const caps = server.getClientCapabilities();
-    channelSupported = process.env.HANDOFF_HUB_CHANNEL === "1" || Boolean(caps?.experimental?.["claude/channel"]);
+    channelSupported = process.env.HANDOFF_HUB_CHANNEL === "1" || launchedWithChannel() || Boolean(caps?.experimental?.["claude/channel"]);
     restartChannel();
   };
   if (lock.owned && state) {

@@ -1,7 +1,7 @@
 {
   "name": "handoff-hub",
   "description": "Exchange handoffs, questions, and status updates with a paired Claude Code session in another repo or account, through a relay.",
-  "version": "0.2.3",
+  "version": "0.2.4",
   "commands": [
     "./commands/pair.md",
     "./commands/peer.md",
