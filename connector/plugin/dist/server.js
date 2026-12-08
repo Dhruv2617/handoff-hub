@@ -21578,6 +21578,10 @@ function createServer(opts = {}) {
   const client = new RelayClient(state?.relayUrl ?? defaultRelayUrl(), state?.peerToken);
   const server = new Server({ name: "handoff-hub", version: "0.1.0" }, { capabilities: CAPABILITIES, instructions: INSTRUCTIONS });
   function getState() {
+    const onDisk = loadState(cwd, sessionId);
+    if (onDisk) {
+      state = onDisk;
+    }
     return state;
   }
   function save(s) {
@@ -21621,10 +21625,11 @@ function createServer(opts = {}) {
     channel = startChannel({
       client,
       getState: () => {
-        if (!state) {
+        const current = getState();
+        if (!current) {
           throw new Error("no session state");
         }
-        return state;
+        return current;
       },
       save,
       push: async (p) => {

@@ -10,6 +10,7 @@ vi.mock('../src/channel.js', () => ({
 }));
 
 const setDeliveryMock = vi.fn(async () => {});
+const setStatusMock = vi.fn(async () => ({}));
 const createPairingMock = vi.fn(async (name: string, role: string) => ({
   pairing_id: 'p1',
   code: 'ABCD-1234',
@@ -25,6 +26,9 @@ vi.mock('../src/relay-client.js', async () => {
     RelayClient: class extends actual.RelayClient {
       setDelivery(...args: unknown[]) {
         return setDeliveryMock(...args);
+      }
+      setStatus(...args: unknown[]) {
+        return setStatusMock(...args);
       }
       createPairing(...args: [string, string]) {
         return createPairingMock(...args);
@@ -154,6 +158,34 @@ describe('createServer / auto-detected channel support (oninitialized)', () => {
     expect(createPairingMock).toHaveBeenCalledTimes(1);
     expect(loadState(cwd, TEST_SESSION_ID)?.channelSupported).toBe(false);
     expect(setDeliveryMock).toHaveBeenLastCalledWith('poll');
+    created.stop();
+  });
+});
+
+describe('createServer / state written by the Stop-hook poller', () => {
+  test('accept_message finds a question the poll-wake hook saved to the state file after the server started', async () => {
+    saveState(cwd, baseState({ mode: 'manual' }), TEST_SESSION_ID);
+    const { createServer } = await import('../src/server.js');
+    const created = createServer({ cwd });
+
+    // poll-wake.ts is a separate process: it records the gated question in the
+    // state file, the server's in-memory copy knows nothing about it.
+    const msg = { msg_id: 'M1', from_peer: 'peerB', type: 'question', text: 'draw a rose', seq: 3 };
+    saveState(
+      cwd,
+      baseState({ mode: 'manual', lastSeenSeq: 3, pending: { M1: msg as never } }),
+      TEST_SESSION_ID
+    );
+
+    const callToolHandler = (created.server as unknown as {
+      _requestHandlers: Map<string, (request: unknown) => Promise<{ content: { text: string }[] }>>;
+    })._requestHandlers.get('tools/call');
+    const res = await callToolHandler!({
+      method: 'tools/call',
+      params: { name: 'accept_message', arguments: { msg_id: 'M1' } },
+    });
+    expect(res.content[0].text).toContain('draw a rose');
+    expect(loadState(cwd, TEST_SESSION_ID)?.pending).toEqual({});
     created.stop();
   });
 });

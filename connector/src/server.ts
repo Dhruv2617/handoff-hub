@@ -61,7 +61,16 @@ export function createServer(opts: { cwd?: string } = {}): HandoffHubServer {
 
   const server = new Server({ name: 'handoff-hub', version: '0.1.0' }, { capabilities: CAPABILITIES, instructions: INSTRUCTIONS });
 
+  // The state file is the source of truth: the Stop-hook poller
+  // (poll-wake.ts) is a separate process that records gated messages in
+  // `pending` and advances lastSeenSeq there. Serving the in-memory copy alone
+  // made accept_message answer "No pending message" for a question the hook had
+  // just announced, and let the next save() overwrite the hook's progress.
   function getState(): SessionState | null {
+    const onDisk = loadState(cwd, sessionId);
+    if (onDisk) {
+      state = onDisk;
+    }
     return state;
   }
 
@@ -136,10 +145,11 @@ export function createServer(opts: { cwd?: string } = {}): HandoffHubServer {
     channel = startChannel({
       client,
       getState: () => {
-        if (!state) {
+        const current = getState();
+        if (!current) {
           throw new Error('no session state');
         }
-        return state;
+        return current;
       },
       save,
       push: async (p) => {
