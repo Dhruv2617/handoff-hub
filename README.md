@@ -43,7 +43,7 @@ No local clone or build needed -- the plugin bundle is already committed.
 
 4. **Make a room and join it.** In the first session, run `/pair`. Claude
    asks for an optional short role label (free text, blank is fine) and shows
-   a code (`XXXX-XXXX`, valid 24 hours, reusable) plus **your room page URL**.
+   a code (`XXXX-XXXX`, never expires, reusable) plus **your room page URL**.
    In every other session, run `/pair CODE`; each one gets its own room page
    URL. Open yours to watch the room: a house with one cell per session, a
    person at a laptop in each, and animated message bubbles flying between

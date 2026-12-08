@@ -92,7 +92,7 @@ class Store:
         now = self.now()
         # The code stays valid for any number of joins until it expires or the
         # room is closed (it is no longer consumed by the first join).
-        if row["expires_at"] <= now or row["status"] == "closed":
+        if row["status"] == "closed":
             raise StoreError("code_expired_or_used")
         token = secrets.token_urlsafe(32)
         view_token = secrets.token_urlsafe(24)

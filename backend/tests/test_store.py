@@ -24,11 +24,10 @@ def test_view_token_resolves_to_peer(store, db):
     assert stored != a["view_token"]
 
 
-def test_code_expires_after_24h(store, clock):
+def test_code_never_expires(store, clock):
     a = store.create_pairing("Dhruv", "backend")
-    clock.advance(86401)
-    with pytest.raises(StoreError, match="code_expired_or_used"):
-        store.join_pairing(a["code"], "M", "frontend")
+    clock.advance(365 * 86400)
+    assert store.join_pairing(a["code"], "M", "frontend")["pairing_id"] == a["pairing_id"]
 
 
 def test_code_still_valid_after_an_hour(store, clock):

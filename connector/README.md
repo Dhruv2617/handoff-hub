@@ -6,7 +6,7 @@ other sessions in the same room through the relay (see `../backend`).
 
 ## Rooms
 
-`/pair` creates a room and returns a reusable code (valid 24h) plus your own
+`/pair` creates a room and returns a reusable code (never expires) plus your own
 **room page URL** (`<viewer>/room/<pairing_id>?as=<view_token>`, viewer origin
 = relay host on port 8788, override with `HANDOFF_HUB_VIEWER_URL`). Other
 sessions join with `/pair <code>` and get their own URL. Any number of

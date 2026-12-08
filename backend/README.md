@@ -58,7 +58,7 @@ a dev-only, not-publicly-linked viewer; keep that in mind if that changes.
 A pairing is a **room** of any number of sessions (roles are free-form
 labels, at most 40 characters).
 
-- `POST /v1/pairings` creates the room and returns a join `code` (valid 24 h,
+- `POST /v1/pairings` creates the room and returns a join `code` (never expires,
   reusable) plus the creator's `view_token`. `POST /v1/pairings/join` adds a
   member (any number) and returns their own `view_token` and the `peers`
   already inside. A closed room's code stops working.
