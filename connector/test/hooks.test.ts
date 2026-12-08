@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
@@ -266,6 +266,20 @@ describe('session-start.ts', () => {
 });
 
 describe('poll-wake.ts', () => {
+  test('writes poll-wake.log lines so a missed wake-up can be diagnosed', async () => {
+    const relay = await startFakeRelay(() => [baseMessage({ msg_id: 'M-LOG', type: 'update', text: 'hi', seq: 1 })]);
+    try {
+      const cwd = newCwd();
+      saveState(cwd, baseState({ relayUrl: relay.url, lastSeenSeq: 0 }));
+      await runHookExpectCode('poll-wake.ts', { cwd, stop_hook_active: true }, { HANDOFF_HUB_NO_CHANNEL: '1', HANDOFF_HUB_POLL_TIMEOUT_SECONDS: '1' });
+      const log = readFileSync(path.join(HOME_DIR, 'poll-wake.log'), 'utf8');
+      expect(log).toContain('start stop_hook_active=true');
+      expect(log).toContain('wake: delivered up to seq 1');
+    } finally {
+      relay.close();
+    }
+  });
+
   test('still polls with an empty roster (pairing exists, roster not synced yet)', async () => {
     const relay = await startFakeRelay(() => [
       baseMessage({ msg_id: 'M-EMPTY', type: 'update', text: 'hello', seq: 1 }),

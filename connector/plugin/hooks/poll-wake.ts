@@ -11,7 +11,9 @@
 // session immediately with that content as a system reminder. On timeout
 // (nothing to report) it exits 0. Any error must fail safe: exit 0, never
 // crash or hang the hook process.
-import { loadState, saveState, acquireLock } from '../../src/state.js';
+import { appendFileSync, mkdirSync } from 'node:fs';
+import path from 'node:path';
+import { loadState, saveState, acquireLock, homeDir } from '../../src/state.js';
 import { RelayClient } from '../../src/relay-client.js';
 import { formatPush, needsAcceptGate } from '../../src/format.js';
 
@@ -27,9 +29,24 @@ function readStdin(): Promise<string> {
   });
 }
 
+// One line per decision, so "why did my session not wake up" can be answered
+// from ~/.handoff-hub/poll-wake.log instead of guessed. Never throws.
+function log(sessionId: string | undefined, event: string): void {
+  try {
+    const dir = homeDir();
+    mkdirSync(dir, { recursive: true });
+    const who = (sessionId ?? 'nosession').slice(0, 8);
+    appendFileSync(path.join(dir, 'poll-wake.log'), `${new Date().toISOString()} pid=${process.pid} s=${who} ${event}\n`);
+  } catch {
+    // logging is best-effort
+  }
+}
+
+const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+
 async function main(): Promise<void> {
   const raw = await readStdin();
-  const input = JSON.parse(raw) as { cwd?: string; session_id?: string };
+  const input = JSON.parse(raw) as { cwd?: string; session_id?: string; stop_hook_active?: boolean };
   const cwd = input.cwd;
   const sessionId = input.session_id;
   if (!cwd) {
@@ -38,8 +55,10 @@ async function main(): Promise<void> {
 
   const state = loadState(cwd, sessionId);
   if (!state || !state.pairingId) {
+    log(sessionId, 'skip: no pairing state');
     return;
   }
+  log(sessionId, `start stop_hook_active=${input.stop_hook_active ?? 'n/a'} afterSeq=${state.lastSeenSeq} mode=${state.mode}`);
 
   // Primary delivery path is the MCP channel (Task 8). Run this fallback
   // only when it's known NOT to be available: the auto-detected verdict
@@ -51,6 +70,7 @@ async function main(): Promise<void> {
   const forceFallback = process.env.HANDOFF_HUB_NO_CHANNEL === '1';
   const autoFallback = state.channelSupported === false;
   if (!forceFallback && !autoFallback) {
+    log(sessionId, `skip: channelSupported=${state.channelSupported}`);
     return;
   }
 
@@ -63,6 +83,7 @@ async function main(): Promise<void> {
   // the server is also up.
   const lock = acquireLock(cwd, 'poll-wake', sessionId);
   if (!lock.owned) {
+    log(sessionId, 'skip: another poll holds the lock');
     return;
   }
 
@@ -82,9 +103,24 @@ async function main(): Promise<void> {
     } catch {
       // keep the saved roster
     }
-    const messages = await client.wait(state.lastSeenSeq, timeoutSeconds);
+    // Poll in short chunks until the window ends. One long request can be cut
+    // by an HTTP client timeout or a dropped connection, and a failure used to
+    // end the hook silently, leaving nothing listening until the next turn.
+    const deadline = Date.now() + timeoutSeconds * 1000;
+    let messages: Awaited<ReturnType<typeof client.wait>> = [];
+    while (messages.length === 0 && Date.now() < deadline) {
+      const chunk = Math.max(1, Math.min(60, Math.ceil((deadline - Date.now()) / 1000)));
+      const afterSeq = (loadState(cwd, sessionId) ?? state).lastSeenSeq;
+      try {
+        messages = await client.wait(afterSeq, chunk);
+      } catch (e) {
+        log(sessionId, `wait failed: ${e instanceof Error ? e.message : String(e)}`);
+        await sleep(2000);
+      }
+    }
 
     if (messages.length === 0) {
+      log(sessionId, 'window ended with no messages');
       return;
     }
 
@@ -119,6 +155,7 @@ async function main(): Promise<void> {
     if (maxSeq > latest.lastSeenSeq) {
       saveState(cwd, { ...latest, pending, lastSeenSeq: maxSeq }, sessionId);
       process.exitCode = 2;
+      log(sessionId, `wake: delivered up to seq ${maxSeq}`);
     }
   } finally {
     lock.release();

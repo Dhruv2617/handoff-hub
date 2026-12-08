@@ -23,6 +23,10 @@ var __toESM = (mod, isNodeMode, target) => (target = mod != null ? __create(__ge
   mod
 ));
 
+// plugin/hooks/poll-wake.ts
+var import_node_fs2 = require("node:fs");
+var import_node_path2 = __toESM(require("node:path"));
+
 // src/state.ts
 var import_node_crypto = require("node:crypto");
 var import_node_fs = require("node:fs");
@@ -395,6 +399,17 @@ function readStdin() {
     process.stdin.on("error", () => resolve(data));
   });
 }
+function log(sessionId, event) {
+  try {
+    const dir = homeDir();
+    (0, import_node_fs2.mkdirSync)(dir, { recursive: true });
+    const who = (sessionId ?? "nosession").slice(0, 8);
+    (0, import_node_fs2.appendFileSync)(import_node_path2.default.join(dir, "poll-wake.log"), `${(/* @__PURE__ */ new Date()).toISOString()} pid=${process.pid} s=${who} ${event}
+`);
+  } catch {
+  }
+}
+var sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 async function main() {
   const raw = await readStdin();
   const input = JSON.parse(raw);
@@ -405,15 +420,19 @@ async function main() {
   }
   const state = loadState(cwd, sessionId);
   if (!state || !state.pairingId) {
+    log(sessionId, "skip: no pairing state");
     return;
   }
+  log(sessionId, `start stop_hook_active=${input.stop_hook_active ?? "n/a"} afterSeq=${state.lastSeenSeq} mode=${state.mode}`);
   const forceFallback = process.env.HANDOFF_HUB_NO_CHANNEL === "1";
   const autoFallback = state.channelSupported === false;
   if (!forceFallback && !autoFallback) {
+    log(sessionId, `skip: channelSupported=${state.channelSupported}`);
     return;
   }
   const lock = acquireLock(cwd, "poll-wake", sessionId);
   if (!lock.owned) {
+    log(sessionId, "skip: another poll holds the lock");
     return;
   }
   try {
@@ -429,8 +448,20 @@ async function main() {
       saveState(cwd, { ...fresh, peers, mode: me.peer?.mode ?? fresh.mode }, sessionId);
     } catch {
     }
-    const messages = await client.wait(state.lastSeenSeq, timeoutSeconds);
+    const deadline = Date.now() + timeoutSeconds * 1e3;
+    let messages = [];
+    while (messages.length === 0 && Date.now() < deadline) {
+      const chunk = Math.max(1, Math.min(60, Math.ceil((deadline - Date.now()) / 1e3)));
+      const afterSeq = (loadState(cwd, sessionId) ?? state).lastSeenSeq;
+      try {
+        messages = await client.wait(afterSeq, chunk);
+      } catch (e) {
+        log(sessionId, `wait failed: ${e instanceof Error ? e.message : String(e)}`);
+        await sleep(2e3);
+      }
+    }
     if (messages.length === 0) {
+      log(sessionId, "window ended with no messages");
       return;
     }
     const latest = loadState(cwd, sessionId) ?? state;
@@ -454,6 +485,7 @@ async function main() {
     if (maxSeq > latest.lastSeenSeq) {
       saveState(cwd, { ...latest, pending, lastSeenSeq: maxSeq }, sessionId);
       process.exitCode = 2;
+      log(sessionId, `wake: delivered up to seq ${maxSeq}`);
     }
   } finally {
     lock.release();
