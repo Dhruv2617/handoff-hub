@@ -34,5 +34,10 @@ def test_prefix_for_single_letter_collision_is_disambiguated():
     assert prefix_for("D", "D") == "D2"
 
 
+def test_prefix_for_avoids_every_taken_prefix_in_a_room():
+    assert prefix_for("Deepak", "D", "DE") == "D2"
+    assert prefix_for("Dee", "D", "DE", "D2") == "D3"
+
+
 def test_question_id():
     assert question_id("M", 3) == "M-Q3"

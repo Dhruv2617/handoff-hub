@@ -32,7 +32,9 @@ def test_pairing_lifecycle(client):
     again = client.post(
         "/v1/pairings/join", json={"code": code, "name": "X", "role": "other"}
     )
-    assert again.status_code == 410
+    assert again.status_code == 200
+    assert len(again.json()["peers"]) == 2
+    assert again.json()["view_token"]
 
     missing = client.post(
         "/v1/pairings/join", json={"code": "ZZZZ-ZZZZ", "name": "X", "role": "other"}

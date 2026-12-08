@@ -7,17 +7,75 @@ from hh_relay.schema import SendInput
 from hh_relay.store import StoreError
 
 
-def test_code_works_once(store):
+def test_third_peer_can_join_with_same_code(store):
     a = store.create_pairing("Dhruv", "backend")
     store.join_pairing(a["code"], "Manish", "frontend")
+    third = store.join_pairing(a["code"], "Priya", "designer")
+    assert len(third["peers"]) == 2
+    assert {p["name"] for p in third["peers"]} == {"Dhruv", "Manish"}
+    assert len(store.peers_of(a["pairing_id"])) == 3
+
+
+def test_view_token_resolves_to_peer(store, db):
+    a = store.create_pairing("Dhruv", "backend")
+    assert store.peer_by_view_token(a["view_token"])["id"] == a["peer_id"]
+    assert store.peer_by_view_token("nope") is None
+    stored = db.execute("select view_token_hash from peers").fetchone()["view_token_hash"]
+    assert stored != a["view_token"]
+
+
+def test_code_expires_after_24h(store, clock):
+    a = store.create_pairing("Dhruv", "backend")
+    clock.advance(86401)
+    with pytest.raises(StoreError, match="code_expired_or_used"):
+        store.join_pairing(a["code"], "M", "frontend")
+
+
+def test_code_still_valid_after_an_hour(store, clock):
+    a = store.create_pairing("Dhruv", "backend")
+    clock.advance(3600)
+    assert store.join_pairing(a["code"], "M", "frontend")["pairing_id"] == a["pairing_id"]
+
+
+def test_code_rejected_once_pairing_closed(store):
+    a = store.create_pairing("Dhruv", "backend")
+    store.join_pairing(a["code"], "Manish", "frontend")
+    store.unpair(a["peer_id"])
     with pytest.raises(StoreError, match="code_expired_or_used"):
         store.join_pairing(a["code"], "X", "other")
 
-def test_code_expires_after_600s(store, clock):
+
+def test_remove_peer_keeps_room_active_with_two_left(store, db):
     a = store.create_pairing("Dhruv", "backend")
-    clock.advance(601)
-    with pytest.raises(StoreError, match="code_expired_or_used"):
-        store.join_pairing(a["code"], "M", "frontend")
+    b = store.join_pairing(a["code"], "Manish", "frontend")
+    store.join_pairing(a["code"], "Priya", "designer")
+    store.admin_remove_peer(b["peer_id"])
+    assert db.execute("select status from pairings").fetchone()["status"] == "active"
+
+
+def test_remove_peer_with_one_left_goes_pending(store, db):
+    a = store.create_pairing("Dhruv", "backend")
+    b = store.join_pairing(a["code"], "Manish", "frontend")
+    store.admin_remove_peer(b["peer_id"])
+    assert db.execute("select status from pairings").fetchone()["status"] == "pending"
+
+
+def test_unpair_one_of_three_keeps_room_active(store, db):
+    a = store.create_pairing("Dhruv", "backend")
+    b = store.join_pairing(a["code"], "Manish", "frontend")
+    store.join_pairing(a["code"], "Priya", "designer")
+    store.unpair(b["peer_id"])
+    assert db.execute("select status from pairings").fetchone()["status"] == "active"
+    assert store.authenticate(b["peer_token"]) is None
+    assert store.authenticate(a["peer_token"]) is not None
+
+
+def test_unpair_one_of_two_closes_pairing(store, db):
+    a = store.create_pairing("Dhruv", "backend")
+    b = store.join_pairing(a["code"], "Manish", "frontend")
+    store.unpair(b["peer_id"])
+    assert db.execute("select status from pairings").fetchone()["status"] == "closed"
+    assert store.authenticate(a["peer_token"]) is None
 
 def test_token_stored_hashed_only(store, db):
     a = store.create_pairing("Dhruv", "backend")

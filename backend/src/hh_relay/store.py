@@ -10,7 +10,7 @@ from typing import Literal
 from hh_relay.ids import new_pair_code, new_ulid, prefix_for, question_id as make_question_id
 from hh_relay.schema import Message, Role, SendInput
 
-PAIR_CODE_TTL_SECONDS = 600
+PAIR_CODE_TTL_SECONDS = 86400
 
 
 class StoreError(Exception):
@@ -53,6 +53,7 @@ class Store:
         peer_id = new_ulid()
         code = new_pair_code()
         token = secrets.token_urlsafe(32)
+        view_token = secrets.token_urlsafe(24)
         prefix = prefix_for(name)
         now = self.now()
         with self.db:
@@ -65,9 +66,9 @@ class Store:
                 (code, pairing_id, now + PAIR_CODE_TTL_SECONDS),
             )
             self.db.execute(
-                "INSERT INTO peers (id, pairing_id, name, role, prefix, token_hash, mode, last_seen)"
-                " VALUES (?, ?, ?, ?, ?, ?, 'manual', ?)",
-                (peer_id, pairing_id, name, role, prefix, _hash_token(token), now),
+                "INSERT INTO peers (id, pairing_id, name, role, prefix, token_hash, view_token_hash, mode, last_seen)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, 'manual', ?)",
+                (peer_id, pairing_id, name, role, prefix, _hash_token(token), _hash_token(view_token), now),
             )
         return {
             "pairing_id": pairing_id,
@@ -75,36 +76,40 @@ class Store:
             "expires_at": now + PAIR_CODE_TTL_SECONDS,
             "peer_id": peer_id,
             "peer_token": token,
+            "view_token": view_token,
             "prefix": prefix,
         }
 
     def join_pairing(self, code: str, name: str, role: Role) -> dict:
         row = self.db.execute(
-            "SELECT pairing_id FROM pair_codes WHERE code = ?", (code,)
+            "SELECT pc.pairing_id AS pairing_id, pc.expires_at AS expires_at, pa.status AS status"
+            " FROM pair_codes pc JOIN pairings pa ON pa.id = pc.pairing_id WHERE pc.code = ?",
+            (code,),
         ).fetchone()
         if row is None:
             raise StoreError("code_not_found")
         pairing_id = row["pairing_id"]
         now = self.now()
+        # The code stays valid for any number of joins until it expires or the
+        # room is closed (it is no longer consumed by the first join).
+        if row["expires_at"] <= now or row["status"] == "closed":
+            raise StoreError("code_expired_or_used")
         token = secrets.token_urlsafe(32)
+        view_token = secrets.token_urlsafe(24)
         peer_id = new_ulid()
         with self.db:
-            # Single UPDATE claims the code atomically: it only matches while unused and unexpired.
-            claimed = self.db.execute(
-                "UPDATE pair_codes SET used_at = ?"
-                " WHERE code = ? AND used_at IS NULL AND expires_at > ?",
-                (now, code, now),
-            ).rowcount
-            if claimed == 0:
-                raise StoreError("code_expired_or_used")
-            partner_row = self.db.execute(
-                "SELECT id, name, role, prefix FROM peers WHERE pairing_id = ?", (pairing_id,)
-            ).fetchone()
-            prefix = prefix_for(name, partner_row["prefix"])
+            others = [
+                dict(r)
+                for r in self.db.execute(
+                    "SELECT id, name, role, prefix FROM peers WHERE pairing_id = ? ORDER BY rowid",
+                    (pairing_id,),
+                )
+            ]
+            prefix = prefix_for(name, *[o["prefix"] for o in others])
             self.db.execute(
-                "INSERT INTO peers (id, pairing_id, name, role, prefix, token_hash, mode, last_seen)"
-                " VALUES (?, ?, ?, ?, ?, ?, 'manual', ?)",
-                (peer_id, pairing_id, name, role, prefix, _hash_token(token), now),
+                "INSERT INTO peers (id, pairing_id, name, role, prefix, token_hash, view_token_hash, mode, last_seen)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, 'manual', ?)",
+                (peer_id, pairing_id, name, role, prefix, _hash_token(token), _hash_token(view_token), now),
             )
             self.db.execute(
                 "UPDATE pairings SET status = 'active' WHERE id = ?", (pairing_id,)
@@ -113,24 +118,38 @@ class Store:
             "pairing_id": pairing_id,
             "peer_id": peer_id,
             "peer_token": token,
+            "view_token": view_token,
             "prefix": prefix,
-            "partner": dict(partner_row),
+            "peers": others,
+            "partner": others[0] if others else None,
         }
+
+    def peers_of(self, pairing_id: str) -> list[sqlite3.Row]:
+        return self.db.execute(
+            "SELECT * FROM peers WHERE pairing_id = ? ORDER BY rowid", (pairing_id,)
+        ).fetchall()
+
+    def others_of(self, peer_id: str) -> list[sqlite3.Row]:
+        """Every other member of peer_id's room, but only while the room is
+        'active' (a 'pending' or 'closed' room has no live counterparts)."""
+        return self.db.execute(
+            "SELECT other.* FROM peers me"
+            " JOIN pairings pa ON pa.id = me.pairing_id"
+            " JOIN peers other ON other.pairing_id = me.pairing_id AND other.id != me.id"
+            " WHERE me.id = ? AND pa.status = 'active' ORDER BY other.rowid",
+            (peer_id,),
+        ).fetchall()
+
+    def peer_by_view_token(self, view_token: str) -> sqlite3.Row | None:
+        return self.db.execute(
+            "SELECT * FROM peers WHERE view_token_hash = ?", (_hash_token(view_token),)
+        ).fetchone()
 
     def authenticate(self, token: str) -> sqlite3.Row | None:
         return self.db.execute(
             "SELECT p.* FROM peers p JOIN pairings pa ON pa.id = p.pairing_id"
             " WHERE p.token_hash = ? AND pa.status != 'closed'",
             (_hash_token(token),),
-        ).fetchone()
-
-    def partner_of(self, peer_id: str) -> sqlite3.Row | None:
-        return self.db.execute(
-            "SELECT other.* FROM peers me"
-            " JOIN pairings pa ON pa.id = me.pairing_id"
-            " JOIN peers other ON other.pairing_id = me.pairing_id AND other.id != me.id"
-            " WHERE me.id = ? AND pa.status = 'active'",
-            (peer_id,),
         ).fetchone()
 
     def pairing_status_for_peer(self, peer_id: str) -> str | None:
@@ -147,12 +166,20 @@ class Store:
         return row["status"] if row is not None else None
 
     def unpair(self, peer_id: str) -> None:
+        """Remove just this peer from its room. With fewer than 2 members left
+        the room is closed (so a 2-person room still ends for the other side);
+        otherwise it stays active for everyone else."""
         with self.db:
-            self.db.execute(
-                "UPDATE pairings SET status = 'closed'"
-                " WHERE id = (SELECT pairing_id FROM peers WHERE id = ?)",
-                (peer_id,),
-            )
+            row = self.db.execute("SELECT pairing_id FROM peers WHERE id = ?", (peer_id,)).fetchone()
+            if row is None:
+                return
+            pairing_id = row["pairing_id"]
+            self.db.execute("DELETE FROM peers WHERE id = ?", (peer_id,))
+            remaining = self.db.execute(
+                "SELECT COUNT(*) AS n FROM peers WHERE pairing_id = ?", (pairing_id,)
+            ).fetchone()["n"]
+            if remaining < 2:
+                self.db.execute("UPDATE pairings SET status = 'closed' WHERE id = ?", (pairing_id,))
 
     def admin_delete_pairing(self, pairing_id: str) -> bool:
         """Permanently delete a pairing and everything under it (messages,
@@ -189,7 +216,7 @@ class Store:
             ).fetchone()["n"]
         if remaining == 0:
             self.admin_delete_pairing(pairing_id)
-        else:
+        elif remaining == 1:
             with self.db:
                 self.db.execute("UPDATE pairings SET status = 'pending' WHERE id = ?", (pairing_id,))
         return True

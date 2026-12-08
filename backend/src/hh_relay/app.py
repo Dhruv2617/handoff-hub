@@ -147,12 +147,14 @@ def create_app(store: Store, rate_per_hour: int, admin_token: str | None = None)
         # went from 'pending' (no partner) to 'active', so a stream parked in
         # the live loop below can re-check and discover the new partner on its
         # next iteration rather than sitting until an unrelated event fires.
-        notify_joined(result["partner"]["id"])
+        for other in result["peers"]:
+            notify_joined(other["id"])
         return result
 
     @app.get("/v1/me")
     async def get_me_route(peer=Depends(auth)):
-        partner = store.partner_of(peer["id"])
+        others = store.others_of(peer["id"])
+        partner = others[0] if others else None
         return {
             "peer": _peer_public(peer),
             "partner": _peer_public(partner) if partner is not None else None,
@@ -272,10 +274,10 @@ def create_app(store: Store, rate_per_hour: int, admin_token: str | None = None)
 
     @app.delete("/v1/me/pairing", status_code=204)
     async def unpair_route(peer=Depends(auth)):
-        partner = store.partner_of(peer["id"])
+        others = store.others_of(peer["id"])
         store.unpair(peer["id"])
-        if partner is not None:
-            notify_unpaired(partner["id"])
+        for other in others:
+            notify_unpaired(other["id"])
         return Response(status_code=204)
 
     @app.get("/v1/stream")
@@ -312,7 +314,7 @@ def create_app(store: Store, rate_per_hour: int, admin_token: str | None = None)
                 # read it). A peer that is already paired when it connects
                 # (the joiner, or a creator reconnecting later) already knows
                 # its partner, so this never fires for them.
-                partner_known = store.partner_of(peer_id) is not None
+                partner_known = bool(store.others_of(peer_id))
 
                 # Live loop: every iteration re-derives from the store (never
                 # trusts a stale wake signal) before deciding whether to wait,
@@ -334,7 +336,8 @@ def create_app(store: Store, rate_per_hour: int, admin_token: str | None = None)
                         yield {"event": "unpaired", "data": ""}
                         return
                     if not partner_known:
-                        partner = store.partner_of(peer_id)
+                        others = store.others_of(peer_id)
+                        partner = others[0] if others else None
                         if partner is not None:
                             partner_known = True
                             yield {
@@ -372,12 +375,12 @@ def create_app(store: Store, rate_per_hour: int, admin_token: str | None = None)
 
     @app.delete("/v1/admin/peers/{peer_id}", status_code=204)
     async def admin_remove_peer_route(peer_id: str, _admin=Depends(require_admin)):
-        partner = store.partner_of(peer_id)
+        others = store.others_of(peer_id)
         removed = store.admin_remove_peer(peer_id)
         if not removed:
             raise HTTPException(status_code=404, detail={"error": "peer_not_found"})
-        if partner is not None:
-            notify_unpaired(partner["id"])
+        for other in others:
+            notify_unpaired(other["id"])
         return Response(status_code=204)
 
     return app
