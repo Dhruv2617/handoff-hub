@@ -27,7 +27,9 @@ export type FormattedPush = {
 // said "I drew it, see above" without ever printing the drawing.
 export const SHOW_WORK_HINT =
   'If this asks you to do or make something in your session (draw, write, run, check), put the actual result in ' +
-  'your reply to your user in this turn (a drawing goes in full in a code block). Saying you did it is not enough. ' +
+  'your reply to your user in this turn (a drawing goes in full in a code block). Your thinking is hidden from your ' +
+  'user, so never make the result only in your thinking: write it as visible reply text before you send any status. ' +
+  'Saying you did it is not enough. ' +
   'Then send back what the sender asked for: a short done-or-not status, the result itself, or both.';
 
 export function needsAcceptGate(type: Message['type']): boolean {

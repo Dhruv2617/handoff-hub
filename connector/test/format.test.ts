@@ -136,6 +136,7 @@ describe('show-the-work hint', () => {
   test('auto-mode handoff tells Claude to put the actual result in its reply, not just claim it', () => {
     const p = formatPush(msg({ type: 'handoff', text: 'draw a mango' }), { mode: 'auto', partnerName: 'Eager Otter' });
     expect(p.content).toContain('put the actual result in your reply');
+    expect(p.content).toContain('never make the result only in your thinking');
   });
   test('updates carry no hint', () => {
     const p = formatPush(msg({ type: 'update', text: 'fyi' }), { mode: 'auto', partnerName: 'Eager Otter' });
