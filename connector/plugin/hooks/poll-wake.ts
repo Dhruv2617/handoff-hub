@@ -11,9 +11,9 @@
 // session immediately with that content as a system reminder. On timeout
 // (nothing to report) it exits 0. Any error must fail safe: exit 0, never
 // crash or hang the hook process.
-import { appendFileSync, mkdirSync } from 'node:fs';
+import { appendFileSync, mkdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
-import { loadState, saveState, acquireLock, homeDir } from '../../src/state.js';
+import { loadState, saveState, acquireLock, homeDir, stateFile } from '../../src/state.js';
 import { RelayClient } from '../../src/relay-client.js';
 import { formatPush, needsAcceptGate } from '../../src/format.js';
 
@@ -49,6 +49,7 @@ async function main(): Promise<void> {
   const input = JSON.parse(raw) as { cwd?: string; session_id?: string; stop_hook_active?: boolean };
   const cwd = input.cwd;
   const sessionId = input.session_id;
+  log(sessionId, `invoked ppid=${process.ppid}`);
   if (!cwd) {
     return;
   }
@@ -81,12 +82,25 @@ async function main(): Promise<void> {
   // MCP server process holds the main lock for its entire lifetime, so
   // sharing it here would mean this poller could never run at all whenever
   // the server is also up.
-  const lock = acquireLock(cwd, 'poll-wake', sessionId);
+  // Retry briefly: Claude Code can start the next hook while the previous one
+  // (the one that just woke it) is still exiting and releasing its lock.
+  let lock = acquireLock(cwd, 'poll-wake', sessionId);
+  for (let i = 0; !lock.owned && i < 15; i++) {
+    await sleep(1000);
+    lock = acquireLock(cwd, 'poll-wake', sessionId);
+  }
   if (!lock.owned) {
-    log(sessionId, 'skip: another poll holds the lock');
+    let holder = '?';
+    try {
+      holder = readFileSync(`${stateFile(cwd, sessionId)}.poll-wake.lock`, 'utf8').trim();
+    } catch {
+      // lock vanished or unreadable
+    }
+    log(sessionId, `skip: another poll holds the lock (pid ${holder}, still held after 15s)`);
     return;
   }
 
+  log(sessionId, 'lock acquired');
   try {
     const timeoutSeconds = Number(process.env.HANDOFF_HUB_POLL_TIMEOUT_SECONDS ?? '3600') || 3600;
     const client = new RelayClient(state.relayUrl, state.peerToken);
@@ -159,6 +173,7 @@ async function main(): Promise<void> {
     }
   } finally {
     lock.release();
+    log(sessionId, 'lock released');
   }
 }
 

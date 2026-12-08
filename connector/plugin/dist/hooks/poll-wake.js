@@ -415,6 +415,7 @@ async function main() {
   const input = JSON.parse(raw);
   const cwd = input.cwd;
   const sessionId = input.session_id;
+  log(sessionId, `invoked ppid=${process.ppid}`);
   if (!cwd) {
     return;
   }
@@ -430,11 +431,21 @@ async function main() {
     log(sessionId, `skip: channelSupported=${state.channelSupported}`);
     return;
   }
-  const lock = acquireLock(cwd, "poll-wake", sessionId);
+  let lock = acquireLock(cwd, "poll-wake", sessionId);
+  for (let i = 0; !lock.owned && i < 15; i++) {
+    await sleep(1e3);
+    lock = acquireLock(cwd, "poll-wake", sessionId);
+  }
   if (!lock.owned) {
-    log(sessionId, "skip: another poll holds the lock");
+    let holder = "?";
+    try {
+      holder = (0, import_node_fs2.readFileSync)(`${stateFile(cwd, sessionId)}.poll-wake.lock`, "utf8").trim();
+    } catch {
+    }
+    log(sessionId, `skip: another poll holds the lock (pid ${holder}, still held after 15s)`);
     return;
   }
+  log(sessionId, "lock acquired");
   try {
     const timeoutSeconds = Number(process.env.HANDOFF_HUB_POLL_TIMEOUT_SECONDS ?? "3600") || 3600;
     const client = new RelayClient(state.relayUrl, state.peerToken);
@@ -489,6 +500,7 @@ async function main() {
     }
   } finally {
     lock.release();
+    log(sessionId, "lock released");
   }
 }
 main().then(() => process.exit(process.exitCode ?? 0)).catch(() => process.exit(0));
