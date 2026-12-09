@@ -494,7 +494,17 @@ export function buildTools(deps: ToolDeps): Tool[] {
       description: 'Unpair and clear local session state.',
       inputSchema: z.object({}),
       handler: guard(true, async () => {
-        await deps.client().unpair();
+        try {
+          await deps.client().unpair();
+        } catch (e) {
+          // 401/404: the relay no longer knows this member (room closed by
+          // the other side, or removed by an admin). Nothing left to leave
+          // there, so still clear local state instead of leaving the session
+          // stuck "paired" with a dead token.
+          if (!(e instanceof RelayError && (e.status === 401 || e.status === 404))) {
+            throw e;
+          }
+        }
         if (deps.onUnpaired) {
           // Route through the same cleanup path server.ts's channel
           // onUnpaired uses: stop the channel and null out in-memory state,

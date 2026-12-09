@@ -15,7 +15,7 @@ import {
 import { toJsonSchemaCompat } from '@modelcontextprotocol/sdk/server/zod-json-schema-compat.js';
 
 import { RelayClient } from './relay-client.js';
-import { acquireLock, defaultRelayUrl, loadState, saveState, stateFile, type SessionState } from './state.js';
+import { acquireLock, defaultRelayUrl, fallbackSessionId, loadState, saveState, stateFile, type SessionState } from './state.js';
 import { buildTools, type Tool } from './tools.js';
 import { startChannel } from './channel.js';
 import { launchedWithChannel } from './channel-flag.js';
@@ -66,7 +66,7 @@ export function createServer(opts: { cwd?: string } = {}): HandoffHubServer {
   // value its hooks receive as `session_id` on stdin. Scoping state by
   // (cwd, sessionId) instead of cwd alone is what lets two sessions in the
   // literal same directory each own an independent pairing -- see state.ts.
-  const sessionId = process.env.CLAUDE_CODE_SESSION_ID || undefined;
+  const sessionId = process.env.CLAUDE_CODE_SESSION_ID || fallbackSessionId();
   const lock = acquireLock(cwd, 'main', sessionId);
 
   let state: SessionState | null = loadState(cwd, sessionId);

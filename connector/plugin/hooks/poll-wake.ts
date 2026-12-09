@@ -13,7 +13,7 @@
 // crash or hang the hook process.
 import { appendFileSync, mkdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
-import { loadState, saveState, acquireLock, homeDir, stateFile } from '../../src/state.js';
+import { loadState, saveState, acquireLock, homeDir, stateFile, resolveHookSessionId } from '../../src/state.js';
 import { RelayClient } from '../../src/relay-client.js';
 import { formatPush, needsAcceptGate } from '../../src/format.js';
 
@@ -48,7 +48,8 @@ async function main(): Promise<void> {
   const raw = await readStdin();
   const input = JSON.parse(raw) as { cwd?: string; session_id?: string; stop_hook_active?: boolean };
   const cwd = input.cwd;
-  const sessionId = input.session_id;
+  const hostSessionId = input.session_id;
+  const sessionId = cwd ? resolveHookSessionId(cwd, hostSessionId) : hostSessionId;
   log(sessionId, `invoked ppid=${process.ppid}`);
   if (!cwd) {
     return;

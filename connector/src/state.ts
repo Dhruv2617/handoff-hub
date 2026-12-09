@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -80,6 +81,51 @@ export function stateFile(cwd: string, sessionId?: string): string {
   const key = sessionId ? `${cwd}\u0000${sessionId}` : cwd;
   const hash = createHash('sha256').update(key).digest('hex').slice(0, 16);
   return path.join(sessionsDir(), `${hash}.json`);
+}
+
+/**
+ * Session id to use when the host does not hand one to the MCP server
+ * (CLAUDE_CODE_SESSION_ID unset, e.g. some VS Code builds). The MCP server is
+ * a stdio child of the Claude process, so its parent pid is unique per live
+ * Claude session. Without this, every session in one directory shares the
+ * cwd-only key and all but one are locked out ("another session owns the
+ * pairing"). Anyone can pair from any repo with any number of sessions.
+ */
+export function fallbackSessionId(): string {
+  return `p${process.ppid}`;
+}
+
+function parentPid(pid: number): number | null {
+  try {
+    const out = execFileSync('ps', ['-o', 'ppid=', '-p', String(pid)], { encoding: 'utf8' }).trim();
+    const n = parseInt(out, 10);
+    return Number.isNaN(n) ? null : n;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Hooks always receive `session_id`, but an MCP server started without
+ * CLAUDE_CODE_SESSION_ID keyed its state by `fallbackSessionId()` instead.
+ * Pick whichever key actually has state: the host session id first, then the
+ * Claude process pid (a hook's parent, or grandparent when run through a
+ * shell).
+ */
+export function resolveHookSessionId(cwd: string, sessionId?: string): string | undefined {
+  if (sessionId && existsSync(stateFile(cwd, sessionId))) {
+    return sessionId;
+  }
+  const first = process.ppid;
+  const candidates = [first];
+  const second = parentPid(first);
+  if (second) candidates.push(second);
+  for (const pid of candidates) {
+    if (existsSync(stateFile(cwd, `p${pid}`))) {
+      return `p${pid}`;
+    }
+  }
+  return sessionId;
 }
 
 function legacyStateFile(cwd: string): string {

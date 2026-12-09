@@ -378,6 +378,20 @@ describe('buildTools', () => {
     expect(onUnpaired).toHaveBeenCalledTimes(1);
   });
 
+  test('unpair still cleans up locally when the relay says 401 (room already closed)', async () => {
+    fakeClient.unpair.mockRejectedValue(new RelayError(401, 'unauthorized', {}));
+    const result = await call('unpair', {});
+    expect(result).toBe('Unpaired.');
+    expect(onUnpaired).toHaveBeenCalledTimes(1);
+  });
+
+  test('unpair does not clean up on a non-auth relay error', async () => {
+    fakeClient.unpair.mockRejectedValue(new RelayError(500, 'server_error', {}));
+    const result = await call('unpair', {});
+    expect(result).toContain('server_error');
+    expect(onUnpaired).not.toHaveBeenCalled();
+  });
+
   test('after unpair, subsequent tool calls report Not paired', async () => {
     await call('unpair', {});
     currentState = null; // what the real onUnpaired callback would have done

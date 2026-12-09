@@ -2,7 +2,7 @@
 // SessionStart hook: reads hook JSON on stdin, prints an inbox summary to
 // stdout when the current repo (cwd) is paired, prints nothing otherwise.
 // Any error must exit 0 with no output -- never crash or exit nonzero.
-import { loadState } from '../../src/state.js';
+import { loadState, resolveHookSessionId } from '../../src/state.js';
 import type { Message } from '../../src/schema.js';
 
 function readStdin(): Promise<string> {
@@ -30,7 +30,7 @@ async function main(): Promise<void> {
     return;
   }
 
-  const state = loadState(cwd, input.session_id);
+  const state = loadState(cwd, resolveHookSessionId(cwd, input.session_id));
   if (!state || Object.keys(state.peers).length === 0) {
     return;
   }

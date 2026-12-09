@@ -25,6 +25,7 @@ var __toESM = (mod, isNodeMode, target) => (target = mod != null ? __create(__ge
 
 // src/state.ts
 var import_node_crypto = require("node:crypto");
+var import_node_child_process = require("node:child_process");
 var import_node_fs = require("node:fs");
 var import_node_os = __toESM(require("node:os"), 1);
 var import_node_path = __toESM(require("node:path"), 1);
@@ -38,6 +39,30 @@ function stateFile(cwd, sessionId) {
   const key = sessionId ? `${cwd}\0${sessionId}` : cwd;
   const hash = (0, import_node_crypto.createHash)("sha256").update(key).digest("hex").slice(0, 16);
   return import_node_path.default.join(sessionsDir(), `${hash}.json`);
+}
+function parentPid(pid) {
+  try {
+    const out = (0, import_node_child_process.execFileSync)("ps", ["-o", "ppid=", "-p", String(pid)], { encoding: "utf8" }).trim();
+    const n = parseInt(out, 10);
+    return Number.isNaN(n) ? null : n;
+  } catch {
+    return null;
+  }
+}
+function resolveHookSessionId(cwd, sessionId) {
+  if (sessionId && (0, import_node_fs.existsSync)(stateFile(cwd, sessionId))) {
+    return sessionId;
+  }
+  const first = process.ppid;
+  const candidates = [first];
+  const second = parentPid(first);
+  if (second) candidates.push(second);
+  for (const pid of candidates) {
+    if ((0, import_node_fs.existsSync)(stateFile(cwd, `p${pid}`))) {
+      return `p${pid}`;
+    }
+  }
+  return sessionId;
 }
 function legacyStateFile(cwd) {
   return stateFile(cwd);
@@ -108,7 +133,7 @@ async function main() {
   if (!cwd) {
     return;
   }
-  const state = loadState(cwd, input.session_id);
+  const state = loadState(cwd, resolveHookSessionId(cwd, input.session_id));
   if (!state || Object.keys(state.peers).length === 0) {
     return;
   }

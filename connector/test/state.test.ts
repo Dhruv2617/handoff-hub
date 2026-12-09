@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from 'vitest';
 import { mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { loadState, saveState, stateFile, acquireLock, homeDir, defaultRelayUrl, SessionState } from '../src/state.js';
+import { fallbackSessionId, resolveHookSessionId, loadState, saveState, stateFile, acquireLock, homeDir, defaultRelayUrl, SessionState } from '../src/state.js';
 import { RelayClient } from '../src/relay-client.js';
 
 let hhHome: string;
@@ -174,5 +174,31 @@ describe('RelayClient', () => {
 
   test('https to remote host is allowed', () => {
     expect(() => new RelayClient('https://relay.example.com')).not.toThrow();
+  });
+});
+
+describe('sessions without a host session id', () => {
+  test('two sessions in one cwd both get a lock when keyed by distinct fallback ids', () => {
+    const a = acquireLock(cwd, 'main', 'p111');
+    const b = acquireLock(cwd, 'main', 'p222');
+    expect(a.owned).toBe(true);
+    expect(b.owned).toBe(true);
+    a.release();
+    b.release();
+  });
+
+  test('fallbackSessionId is derived from the parent process', () => {
+    expect(fallbackSessionId()).toBe(`p${process.ppid}`);
+  });
+
+  test('resolveHookSessionId falls back to the parent-pid key when the host id has no state', () => {
+    saveState(cwd, sampleState(), fallbackSessionId());
+    expect(resolveHookSessionId(cwd, 'host-session-id')).toBe(fallbackSessionId());
+  });
+
+  test('resolveHookSessionId prefers the host id when it has state', () => {
+    saveState(cwd, sampleState(), 'host-session-id');
+    saveState(cwd, sampleState(), fallbackSessionId());
+    expect(resolveHookSessionId(cwd, 'host-session-id')).toBe('host-session-id');
   });
 });
