@@ -111,7 +111,7 @@ def test_stream_emits_left_when_one_member_leaves_a_trio(client):
 def test_room_stream_emits_roster_then_message(client):
     room = _room(client, extra=1)
     d, m = room["peers"]
-    with client.stream("GET", f"/v1/rooms/{room['pairing_id']}/stream") as resp:
+    with client.stream("GET", f"/v1/rooms/{room['pairing_id']}/stream?as={room['peers'][0]['view']}") as resp:
         events = iter_sse(resp)
         first = next(events)
         assert first["event"] == "roster"
@@ -132,7 +132,7 @@ def test_room_stream_emits_roster_then_message(client):
 
 def test_room_stream_emits_roster_when_someone_joins(client):
     room = _room(client, extra=1)
-    with client.stream("GET", f"/v1/rooms/{room['pairing_id']}/stream") as resp:
+    with client.stream("GET", f"/v1/rooms/{room['pairing_id']}/stream?as={room['peers'][0]['view']}") as resp:
         events = iter_sse(resp)
         next(events)
         client.post("/v1/pairings/join", json={"code": room["code"], "name": "Priya", "role": ""})
@@ -141,13 +141,26 @@ def test_room_stream_emits_roster_when_someone_joins(client):
         assert len(json.loads(ev["data"])["peers"]) == 3
 
 
-def test_room_stream_unknown_pairing_404(client):
-    assert client.get("/v1/rooms/nope/stream").status_code == 404
+def test_room_stream_requires_a_view_token_of_that_room(client):
+    room = _room(client, extra=1)
+    other = _room(client, extra=1)
+    base = f"/v1/rooms/{room['pairing_id']}/stream"
+    assert client.get(base).status_code == 403
+    assert client.get(base + "?as=garbage").status_code == 403
+    assert client.get(base + f"?as={other['peers'][0]['view']}").status_code == 403
+    assert client.get("/v1/rooms/nope/stream").status_code == 403
+
+
+def test_room_stream_accepts_view_token_header(client):
+    room = _room(client, extra=1)
+    headers = {"X-View-Token": room["peers"][1]["view"]}
+    with client.stream("GET", f"/v1/rooms/{room['pairing_id']}/stream", headers=headers) as resp:
+        assert resp.status_code == 200
 
 
 def test_room_stream_has_cors_header(client):
     room = _room(client, extra=1)
-    with client.stream("GET", f"/v1/rooms/{room['pairing_id']}/stream") as resp:
+    with client.stream("GET", f"/v1/rooms/{room['pairing_id']}/stream?as={room['peers'][0]['view']}") as resp:
         assert resp.headers["access-control-allow-origin"] == "*"
 
 

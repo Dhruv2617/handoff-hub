@@ -45,13 +45,23 @@ Gated by `HH_ADMIN_TOKEN` above, checked via the `X-Admin-Token` header (not
   rate limit and secret scan). Used only by the viewer's compose bar; no
   peer token ever leaves the relay.
 
-The viewer's 🗑/✕ buttons don't call these directly from the browser. They
-hit the viewer's own server (`frontend/view.py`'s `do_DELETE`, same origin,
-no CORS needed), which holds `HH_ADMIN_TOKEN` itself (same container, same
-env, via `backend/entrypoint.sh`) and forwards the request with the header
-attached. The browser never sees or stores the token -- which also means
-anyone who can load the viewer page can now trigger these deletes. Fine for
-a dev-only, not-publicly-linked viewer; keep that in mind if that changes.
+The viewer's delete/exclude buttons hit the viewer's own server
+(`frontend/view.py`), which forwards to these routes with `HH_ADMIN_TOKEN`.
+The viewer itself now requires that same value as an operator credential
+(HTTP Basic password or `Authorization: Bearer`) for `/api/state` and
+`/api/admin/*`; with `HH_ADMIN_TOKEN` unset those routes answer 503. A room
+page only needs its own view token (`X-View-Token` header, or the legacy
+`?as=`) and sees only that room via `/api/room/<id>/state`.
+
+### Other environment variables
+
+- `HH_PAIR_RATE_PER_HOUR` (default 30): per-client-IP cap on
+  `POST /v1/pairings` and `/join` (`429 rate_limited`). The IP comes from
+  `X-Fly-Client-IP`, else the first `X-Forwarded-For` hop, else the socket peer.
+- `HH_RETENTION_DAYS` (default 30): closed rooms with no activity for this long
+  are deleted (peers, messages, questions, features, pair codes) by a background
+  sweep that runs hourly.
+- Request bodies over 256 KB get `413 payload_too_large`.
 
 ## Rooms
 
@@ -59,7 +69,8 @@ A pairing is a **room** of any number of sessions (roles are free-form
 labels, at most 40 characters).
 
 - `POST /v1/pairings` creates the room and returns a join `code` (never expires,
-  reusable) plus the creator's `view_token`. `POST /v1/pairings/join` adds a
+  reusable; the `expires_at` field in the response is kept for connector
+  compatibility but is not enforced) plus the creator's `view_token`. `POST /v1/pairings/join` adds a
   member (any number) and returns their own `view_token` and the `peers`
   already inside. A closed room's code stops working.
 - `POST /v1/messages` takes an optional `to` (a peer id). Omitted means
@@ -74,7 +85,10 @@ labels, at most 40 characters).
 - `GET /v1/rooms/{pairing_id}/stream` is a spectator SSE for the browser room
   page: a `roster` event (members and who is online) first, then one `message`
   event per send with metadata only (`msg_id, from_peer, to_peer, type, seq`).
-  No message bodies or tokens; CORS `*`.
+  No message bodies or tokens. It needs a view token of a member of that room
+  (`?as=` query, since EventSource cannot set headers, or `X-View-Token`),
+  otherwise `403 bad_view_token`; CORS `*`. A `closed` event ends the stream when
+  the room is deleted or closed.
 - A `view_token` is stored hashed and only identifies which member a room page
   speaks as. The viewer serves the page at `/room/<pairing_id>?as=<view_token>`.
 
@@ -110,7 +124,9 @@ Run with a volume for the database:
 docker run --rm -p 8787:8787 -v hh-data:/data handoff-hub-relay
 ```
 
-The image runs `uv run handoff-hub-relay`. It sets `HH_DB_PATH=/data/relay.db`.
+The image runs as the non-root `app` user (the entrypoint fixes `/data` ownership,
+then drops privileges) and exits if either the relay or the viewer dies. It sets
+`HH_DB_PATH=/data/relay.db` and has a `HEALTHCHECK` on `GET /healthz`.
 
 ## Deploy notes
 

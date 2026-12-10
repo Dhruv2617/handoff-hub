@@ -1,7 +1,8 @@
 import { z, type ZodTypeAny } from 'zod';
 import { RelayClient, RelayError } from './relay-client.js';
 import { newUlid } from './ids.js';
-import { UNTRUSTED_HEADER, SHOW_WORK_HINT } from './format.js';
+import { SHOW_WORK_HINT, UNTRUSTED_HEADER, UNTRUSTED_FOOTER, sanitizeName, wrapUntrusted } from './format.js';
+import { registerWait } from './incoming.js';
 import { Mode, Role, type Message, type SendInput } from './schema.js';
 import { defaultRelayUrl, stateFile, viewerUrl, type SessionState } from './state.js';
 
@@ -15,7 +16,12 @@ export type Tool = {
 export type ToolDeps = {
   client(): RelayClient;
   state(): SessionState | null;
-  save(s: SessionState): void;
+  save(s: SessionState, opts?: { fresh?: boolean }): void;
+  /**
+   * Read-modify-write against the current state (not a snapshot held across an
+   * await). Defaults to deps.state() + deps.save(). Returns null when unpaired.
+   */
+  update?(fn: (s: SessionState) => SessionState): SessionState | null;
   cwd: string;
   /** Claude Code's per-session id, if the host supplies one. See state.ts. */
   sessionId?: string;
@@ -36,14 +42,23 @@ const FEATURE_ID_PATTERN = /^[A-Za-z0-9._-]+$/;
 const NOT_PAIRED = 'Not paired. Run /pair first.';
 const NOT_OWNED =
   'Another handoff-hub process already owns this exact session. Restart this session and try again.';
+const ALREADY_PAIRED = 'Already paired in this session. Run /unpair first, then pair again.';
 const OVERDUE_MS = 30 * 60 * 1000;
+const MAX_TEXT_CHARS = 32000;
+
+function textLimitError(text: string): string | null {
+  return text.length > MAX_TEXT_CHARS
+    ? `Text is ${text.length} characters; the limit is ${MAX_TEXT_CHARS}. Shorten it or split it into several messages.`
+    : null;
+}
 
 function rateLimitMessage(err: RelayError): string {
   const retryAfter =
     err.body && typeof err.body === 'object' && 'retry_after' in (err.body as Record<string, unknown>)
       ? (err.body as Record<string, unknown>).retry_after
       : undefined;
-  return `Rate limit reached (${retryAfter}s). Stop sending and ask the user before continuing.`;
+  const wait = retryAfter === undefined || retryAfter === null ? '' : ` (${retryAfter}s)`;
+  return `Rate limit reached${wait}. Stop sending and ask the user before continuing.`;
 }
 
 // Any relay error that isn't a 429 (handled separately by rateLimitMessage)
@@ -100,7 +115,7 @@ export function resolveRecipient(
   if (byName.length === 0 && byPart.length === 1) {
     return { to: byPart[0]![0] };
   }
-  const names = entries.map(([, p]) => p.name).join(', ') || 'nobody yet';
+  const names = entries.map(([, p]) => sanitizeName(p.name)).join(', ') || 'nobody yet';
   const why = byName.length > 1 ? 'is ambiguous' : 'is not in this room';
   return { error: `"${to}" ${why}. Members: ${names}. Omit "to" to message everyone.` };
 }
@@ -130,6 +145,15 @@ export function randomName(): string {
 
 export function buildTools(deps: ToolDeps): Tool[] {
   const openQuestions = new Map<string, OpenQuestion>();
+
+  const mutate = (fn: (s: SessionState) => SessionState): SessionState | null => {
+    if (deps.update) return deps.update(fn);
+    const cur = deps.state();
+    if (!cur) return null;
+    const next = fn(cur);
+    deps.save(next);
+    return next;
+  };
 
   function guard(needsState: boolean, fn: (s: SessionState | null, args: any) => Promise<string>) {
     return async (args: unknown): Promise<string> => {
@@ -180,8 +204,7 @@ export function buildTools(deps: ToolDeps): Tool[] {
         for (const p of me.peers) {
           peers[p.id] = { name: p.name, role: p.role };
         }
-        state = { ...state, peers };
-        deps.save(state);
+        state = mutate((cur) => ({ ...cur, peers })) ?? { ...state, peers };
         target = resolveRecipient(state, to);
       } catch {
         // keep the original error
@@ -199,7 +222,8 @@ export function buildTools(deps: ToolDeps): Tool[] {
       description:
         'Create a room and get a code others can use to join it. Returns the code and your room page URL.',
       inputSchema: z.object({ name: z.string().optional(), role: Role.optional() }),
-      handler: guard(false, async (_s, args: { name?: string; role?: string }) => {
+      handler: guard(false, async (existing, args: { name?: string; role?: string }) => {
+        if (existing) return ALREADY_PAIRED;
         const res = await deps.client().createPairing(args.name || randomName(), args.role ?? 'member');
         const relayUrl = defaultRelayUrl();
         const url = viewerUrl(relayUrl, res.pairing_id, res.view_token);
@@ -218,7 +242,7 @@ export function buildTools(deps: ToolDeps): Tool[] {
           waits: [],
         };
         deps.client().setToken(res.peer_token);
-        deps.save(state);
+        deps.save(state, { fresh: true });
         return `Room created. Code: ${res.code}\nRoom page: ${url}`;
       }),
     },
@@ -226,7 +250,8 @@ export function buildTools(deps: ToolDeps): Tool[] {
       name: 'pair_join',
       description: 'Join a room with its code. Returns who is in it and your room page URL.',
       inputSchema: z.object({ code: z.string(), name: z.string().optional(), role: Role.optional() }),
-      handler: guard(false, async (_s, args: { code: string; name?: string; role?: string }) => {
+      handler: guard(false, async (existing, args: { code: string; name?: string; role?: string }) => {
+        if (existing) return ALREADY_PAIRED;
         const res = await deps.client().joinPairing(args.code, args.name || randomName(), args.role ?? 'member');
         const relayUrl = defaultRelayUrl();
         const url = viewerUrl(relayUrl, res.pairing_id, res.view_token);
@@ -249,8 +274,8 @@ export function buildTools(deps: ToolDeps): Tool[] {
           waits: [],
         };
         deps.client().setToken(res.peer_token);
-        deps.save(state);
-        return `Joined room with ${res.peers.map((p) => p.name).join(', ')}.\nRoom page: ${url}`;
+        deps.save(state, { fresh: true });
+        return `Joined room with ${res.peers.map((p) => sanitizeName(p.name)).join(', ')}.\nRoom page: ${url}`;
       }),
     },
     {
@@ -264,7 +289,7 @@ export function buildTools(deps: ToolDeps): Tool[] {
           return `You are ${state.prefix}. Nobody else is in the room yet.`;
         }
         const online = new Set(me.online);
-        const lines = me.peers.map((p) => `- ${p.name} (${p.role}, ${online.has(p.id) ? 'online' : 'offline'})`);
+        const lines = me.peers.map((p) => `- ${sanitizeName(p.name)} (${sanitizeName(p.role)}, ${online.has(p.id) ? 'online' : 'offline'})`);
         return `You are ${state.prefix}. Room:\n${lines.join('\n')}`;
       }),
     },
@@ -273,9 +298,8 @@ export function buildTools(deps: ToolDeps): Tool[] {
       description: 'Set push mode to "auto" or "manual".',
       inputSchema: z.object({ mode: Mode }),
       handler: guard(true, async (s, args: { mode: z.infer<typeof Mode> }) => {
-        const state = s as SessionState;
         await deps.client().setMode(args.mode);
-        deps.save({ ...state, mode: args.mode });
+        mutate((cur) => ({ ...cur, mode: args.mode }));
         return `Mode set to ${args.mode}.`;
       }),
     },
@@ -286,8 +310,7 @@ export function buildTools(deps: ToolDeps): Tool[] {
         feature_id: z.string().min(1).max(64).regex(FEATURE_ID_PATTERN, 'feature_id must match ^[A-Za-z0-9._-]+$'),
       }),
       handler: guard(true, async (s, args: { feature_id: string }) => {
-        const state = s as SessionState;
-        deps.save({ ...state, featureId: args.feature_id });
+        mutate((cur) => ({ ...cur, featureId: args.feature_id }));
         return `Feature set to ${args.feature_id}.`;
       }),
     },
@@ -297,6 +320,8 @@ export function buildTools(deps: ToolDeps): Tool[] {
       inputSchema: z.object({ text: z.string(), to: z.string().optional() }),
       handler: guard(true, async (s, args: { text: string; to?: string }) => {
         const state = s as SessionState;
+        const tooLong = textLimitError(args.text);
+        if (tooLong) return tooLong;
         const r = await sendTo(state, args.to, { type: 'handoff', text: args.text });
         if ('error' in r) return r.error;
         return 'Handoff sent.';
@@ -308,6 +333,8 @@ export function buildTools(deps: ToolDeps): Tool[] {
       inputSchema: z.object({ question: z.string(), wait: z.boolean().optional(), to: z.string().optional() }),
       handler: guard(true, async (s, args: { question: string; wait?: boolean; to?: string }) => {
         const state = s as SessionState;
+        const tooLong = textLimitError(args.question);
+        if (tooLong) return tooLong;
         const r = await sendTo(state, args.to, {
           type: 'question',
           text: args.question,
@@ -319,10 +346,7 @@ export function buildTools(deps: ToolDeps): Tool[] {
           openQuestions.set(msg.question_id, { question_id: msg.question_id, askedAt: Date.now() });
         }
         if (args.wait) {
-          deps.save({
-            ...state,
-            waits: [...state.waits, { ids: msg.question_id ? [msg.question_id] : [], mode: 'all' }],
-          });
+          mutate((cur) => registerWait(cur, msg.question_id ? [msg.question_id] : [], 'all').state);
           return `${msg.question_id}\n\nEnd your turn now. The reply will wake this session.`;
         }
         return msg.question_id ?? '';
@@ -334,6 +358,8 @@ export function buildTools(deps: ToolDeps): Tool[] {
       inputSchema: z.object({ in_reply_to: z.string(), answer: z.string(), supersedes: z.string().optional() }),
       handler: guard(true, async (s, args: { in_reply_to: string; answer: string; supersedes?: string }) => {
         const state = s as SessionState;
+        const tooLong = textLimitError(args.answer);
+        if (tooLong) return tooLong;
         await send(state, {
           type: 'reply',
           text: args.answer,
@@ -349,6 +375,8 @@ export function buildTools(deps: ToolDeps): Tool[] {
       inputSchema: z.object({ text: z.string(), to: z.string().optional() }),
       handler: guard(true, async (s, args: { text: string; to?: string }) => {
         const state = s as SessionState;
+        const tooLong = textLimitError(args.text);
+        if (tooLong) return tooLong;
         const r = await sendTo(state, args.to, { type: 'update', text: args.text });
         if ('error' in r) return r.error;
         return 'Update sent.';
@@ -360,6 +388,8 @@ export function buildTools(deps: ToolDeps): Tool[] {
       inputSchema: z.object({ summary: z.string(), to: z.string().optional() }),
       handler: guard(true, async (s, args: { summary: string; to?: string }) => {
         const state = s as SessionState;
+        const tooLong = textLimitError(args.summary);
+        if (tooLong) return tooLong;
         const r = await sendTo(state, args.to, { type: 'done', text: args.summary });
         if ('error' in r) return r.error;
         return 'Marked done.';
@@ -443,7 +473,7 @@ export function buildTools(deps: ToolDeps): Tool[] {
         if (open.length === 0) {
           return 'No open questions.';
         }
-        return open.map((q) => JSON.stringify(q)).join('\n');
+        return UNTRUSTED_HEADER('a room member') + '\n\n' + open.map((q) => JSON.stringify(q)).join('\n') + '\n' + UNTRUSTED_FOOTER;
       }),
     },
     {
@@ -451,8 +481,15 @@ export function buildTools(deps: ToolDeps): Tool[] {
       description: 'Wait for replies to the given question ids before continuing.',
       inputSchema: z.object({ ids: z.array(z.string()), mode: z.enum(['all', 'any']) }),
       handler: guard(true, async (s, args: { ids: string[]; mode: 'all' | 'any' }) => {
-        const state = s as SessionState;
-        deps.save({ ...state, waits: [...state.waits, { ids: args.ids, mode: args.mode }] });
+        let resolved = false;
+        mutate((cur) => {
+          const r = registerWait(cur, args.ids, args.mode);
+          resolved = r.resolved;
+          return r.state;
+        });
+        if (resolved) {
+          return 'Those questions are already answered. Check inbox and continue; do not end your turn to wait.';
+        }
         return 'End your turn now. The reply will wake this session.';
       }),
     },
@@ -467,10 +504,12 @@ export function buildTools(deps: ToolDeps): Tool[] {
           return `No pending message with id ${args.msg_id}.`;
         }
         await deps.client().setStatus(args.msg_id, 'accepted', undefined);
-        const { [args.msg_id]: _removed, ...rest } = state.pending;
-        deps.save({ ...state, pending: rest });
-        const senderName = state.peers[pendingMsg.from_peer]?.name ?? 'a room member';
-        return UNTRUSTED_HEADER(senderName) + '\n\n' + pendingMsg.text + '\n\n' + SHOW_WORK_HINT;
+        const after = mutate((cur) => {
+          const { [args.msg_id]: _removed, ...rest } = cur.pending;
+          return { ...cur, pending: rest };
+        });
+        const senderName = (after ?? state).peers[pendingMsg.from_peer]?.name ?? 'a room member';
+        return wrapUntrusted(senderName, pendingMsg.text) + '\n\n' + SHOW_WORK_HINT;
       }),
     },
     {
@@ -484,8 +523,10 @@ export function buildTools(deps: ToolDeps): Tool[] {
           return `No pending message with id ${args.msg_id}.`;
         }
         await deps.client().setStatus(args.msg_id, 'rejected', args.reason);
-        const { [args.msg_id]: _removed, ...rest } = state.pending;
-        deps.save({ ...state, pending: rest });
+        mutate((cur) => {
+          const { [args.msg_id]: _removed, ...rest } = cur.pending;
+          return { ...cur, pending: rest };
+        });
         return `Rejected message ${args.msg_id}.`;
       }),
     },

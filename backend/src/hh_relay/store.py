@@ -235,6 +235,38 @@ class Store:
                 self.db.execute("UPDATE pairings SET status = 'pending' WHERE id = ?", (pairing_id,))
         return True
 
+    def pairing_id_of_peer(self, peer_id: str) -> str | None:
+        row = self.db.execute("SELECT pairing_id FROM peers WHERE id = ?", (peer_id,)).fetchone()
+        return row["pairing_id"] if row is not None else None
+
+    def pairing_status(self, pairing_id: str) -> str | None:
+        row = self.db.execute("SELECT status FROM pairings WHERE id = ?", (pairing_id,)).fetchone()
+        return row["status"] if row is not None else None
+
+    def purge_closed(self, retention_days: float) -> int:
+        """Delete closed rooms (with everything under them) whose last activity
+        is older than retention_days, plus pair codes orphaned by a deleted
+        room. Returns the number of rooms deleted."""
+        cutoff = self.now() - retention_days * 86400
+        stale = []
+        for row in self.db.execute(
+            "SELECT p.id AS id, p.created_at AS created_at,"
+            " (SELECT MAX(created_at) FROM messages m WHERE m.pairing_id = p.id) AS last_msg"
+            " FROM pairings p WHERE p.status = 'closed'"
+        ).fetchall():
+            last = row["created_at"]
+            if row["last_msg"]:
+                last = max(last, datetime.fromisoformat(row["last_msg"]).timestamp())
+            if last < cutoff:
+                stale.append(row["id"])
+        for pairing_id in stale:
+            self.admin_delete_pairing(pairing_id)
+        with self.db:
+            self.db.execute(
+                "DELETE FROM pair_codes WHERE pairing_id NOT IN (SELECT id FROM pairings)"
+            )
+        return len(stale)
+
     def _now_iso(self) -> str:
         return datetime.fromtimestamp(self.now(), tz=timezone.utc).isoformat()
 

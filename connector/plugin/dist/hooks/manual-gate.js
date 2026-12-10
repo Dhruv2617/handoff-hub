@@ -25,6 +25,7 @@ var __toESM = (mod, isNodeMode, target) => (target = mod != null ? __create(__ge
 
 // src/state.ts
 var import_node_crypto = require("node:crypto");
+var import_node_child_process = require("node:child_process");
 var import_node_fs = require("node:fs");
 var import_node_os = __toESM(require("node:os"), 1);
 var import_node_path = __toESM(require("node:path"), 1);
@@ -38,6 +39,22 @@ function stateFile(cwd, sessionId) {
   const key = sessionId ? `${cwd}\0${sessionId}` : cwd;
   const hash = (0, import_node_crypto.createHash)("sha256").update(key).digest("hex").slice(0, 16);
   return import_node_path.default.join(sessionsDir(), `${hash}.json`);
+}
+var startCache = /* @__PURE__ */ new Map();
+function processStart(pid) {
+  if (startCache.has(pid)) return startCache.get(pid);
+  let start = null;
+  try {
+    start = (0, import_node_child_process.execFileSync)("ps", ["-o", "lstart=", "-p", String(pid)], { encoding: "utf8", timeout: 2e3 }).trim() || null;
+  } catch {
+    start = null;
+  }
+  startCache.set(pid, start);
+  return start;
+}
+function fallbackPid(sessionId) {
+  const m = sessionId ? /^p(\d+)$/.exec(sessionId) : null;
+  return m ? Number(m[1]) : null;
 }
 function legacyStateFile(cwd) {
   return stateFile(cwd);
@@ -61,8 +78,20 @@ function readStateFile(file) {
     return null;
   }
 }
+function ownerChanged(state, sessionId) {
+  const pid = fallbackPid(sessionId);
+  if (pid === null || state.claudePid === void 0) return false;
+  if (state.claudePid !== pid) return true;
+  if (!state.claudeStart) return false;
+  const now = processStart(pid);
+  return now !== null && now !== state.claudeStart;
+}
 function loadState(cwd, sessionId) {
   const direct = readStateFile(stateFile(cwd, sessionId));
+  if (direct && ownerChanged(direct, sessionId)) {
+    safeUnlink(stateFile(cwd, sessionId));
+    return null;
+  }
   if (direct || !sessionId) {
     return direct;
   }
@@ -77,13 +106,34 @@ function loadState(cwd, sessionId) {
   }
   return legacy;
 }
+function ensureSessionsDir() {
+  const dir = sessionsDir();
+  (0, import_node_fs.mkdirSync)(dir, { recursive: true, mode: 448 });
+  try {
+    (0, import_node_fs.chmodSync)(dir, 448);
+  } catch {
+  }
+}
 function saveState(cwd, state, sessionId) {
   const file = stateFile(cwd, sessionId);
-  (0, import_node_fs.mkdirSync)(import_node_path.default.dirname(file), { recursive: true });
+  ensureSessionsDir();
+  const fbPid = fallbackPid(sessionId);
+  if (fbPid !== null && state.claudePid === void 0) {
+    const start = processStart(fbPid);
+    state = { ...state, claudePid: fbPid, ...start ? { claudeStart: start } : {} };
+  }
   const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
   (0, import_node_fs.writeFileSync)(tmp, JSON.stringify(state, null, 2), { mode: 384 });
   (0, import_node_fs.renameSync)(tmp, file);
 }
+function safeUnlink(file) {
+  try {
+    (0, import_node_fs.unlinkSync)(file);
+  } catch {
+  }
+}
+var HOUR_MS = 60 * 60 * 1e3;
+var DAY_MS = 24 * HOUR_MS;
 
 // plugin/hooks/manual-gate.ts
 function readStdin() {

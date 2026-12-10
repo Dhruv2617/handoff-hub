@@ -332,11 +332,24 @@ function roomCard(pairing, peersInRoom) {
 }
 
 // --- Admin actions (delete room / exclude a member) -------------------------
-// This page never sees HH_ADMIN_TOKEN: it calls this viewer's own server
-// (same origin, no CORS needed), which holds the token server-side and
-// forwards the DELETE to the relay itself (see view.py's do_DELETE).
+// The operator credential (HH_ADMIN_TOKEN) is asked for once and kept in
+// sessionStorage; view.py checks it before serving state or forwarding deletes.
+function operatorHeaders() {
+  let token = sessionStorage.getItem('hh_operator');
+  if (!token) {
+    token = prompt('Operator token (HH_ADMIN_TOKEN):') || '';
+    if (token) sessionStorage.setItem('hh_operator', token);
+  }
+  return { Authorization: 'Bearer ' + token };
+}
+
 async function adminDelete(path) {
-  const res = await fetch(path, { method: 'DELETE' });
+  const res = await fetch(path, { method: 'DELETE', headers: operatorHeaders() });
+  if (res.status === 401) {
+    sessionStorage.removeItem('hh_operator');
+    alert('Wrong operator token.');
+    return;
+  }
   if (res.status === 503) {
     alert('Admin actions are disabled (HH_ADMIN_TOKEN not set on the relay).');
     return;
@@ -390,7 +403,8 @@ function table(rows, cols, labels, emptyText) {
 
 async function refresh() {
   try {
-    const res = await fetch('/api/state');
+    const res = await fetch('/api/state', { headers: operatorHeaders() });
+    if (res.status === 401) sessionStorage.removeItem('hh_operator');
     const data = await res.json();
     if (data.error) throw new Error(data.error);
 

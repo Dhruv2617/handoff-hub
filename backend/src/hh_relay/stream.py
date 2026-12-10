@@ -8,16 +8,22 @@ cross-thread access to guard against.
 """
 
 import asyncio
+import time
 from collections import defaultdict
 
 from hh_relay.schema import Message
 
+ROOM_QUEUE_MAX = 1000
+IDLE_SECONDS = 3600.0
+
 _events: dict[str, asyncio.Event] = {}
+_events_touched: dict[str, float] = {}
 _open_streams: dict[str, int] = defaultdict(int)
 
 
 def event_for(peer_id: str) -> asyncio.Event:
     """Return the current wait/wake Event for peer_id, creating one if needed."""
+    _events_touched[peer_id] = time.monotonic()
     ev = _events.get(peer_id)
     if ev is None:
         ev = asyncio.Event()
@@ -32,6 +38,18 @@ def _wake(peer_id: str) -> None:
     # Replace with a fresh, unset Event so a later call to event_for() does not
     # hand out an Event that is already (stale-)set.
     _events[peer_id] = asyncio.Event()
+    _events_touched[peer_id] = time.monotonic()
+
+
+def sweep_events(now: float | None = None) -> None:
+    """Drop wake Events idle for over an hour whose peer has no open stream
+    (long polls are capped well under that, so nothing can still be waiting)."""
+    now = time.monotonic() if now is None else now
+    for peer_id in [p for p, t in _events_touched.items() if now - t > IDLE_SECONDS]:
+        if _open_streams.get(peer_id, 0) > 0:
+            continue
+        _events.pop(peer_id, None)
+        _events_touched.pop(peer_id, None)
 
 
 def notify(peer_id: str, msg: Message) -> None:
@@ -52,12 +70,21 @@ def notify_joined(peer_id: str) -> None:
     _wake(peer_id)
 
 
-_room_subs: dict[str, set[asyncio.Queue]] = defaultdict(set)
+class RoomQueue(asyncio.Queue):
+    """Bounded spectator queue; `dropped` is set when a slow reader overflowed
+    it and was cut loose, telling its stream to end."""
+
+    def __init__(self) -> None:
+        super().__init__(maxsize=ROOM_QUEUE_MAX)
+        self.dropped = False
 
 
-def subscribe_room(pairing_id: str) -> asyncio.Queue:
+_room_subs: dict[str, set[RoomQueue]] = defaultdict(set)
+
+
+def subscribe_room(pairing_id: str) -> RoomQueue:
     """Register a browser listener for a room; events arrive on the queue."""
-    q: asyncio.Queue = asyncio.Queue()
+    q = RoomQueue()
     _room_subs[pairing_id].add(q)
     return q
 
@@ -74,7 +101,18 @@ def unsubscribe_room(pairing_id: str, q: asyncio.Queue) -> None:
 def publish_room(pairing_id: str, event: dict) -> None:
     """Fan an event ({"event": ..., "data": ...}) out to every room listener."""
     for q in list(_room_subs.get(pairing_id, ())):
-        q.put_nowait(event)
+        try:
+            q.put_nowait(event)
+        except asyncio.QueueFull:
+            q.dropped = True
+            unsubscribe_room(pairing_id, q)
+
+
+def close_room(pairing_id: str) -> None:
+    """Tell every spectator the room is gone and detach them; each stream ends
+    after delivering the 'closed' event."""
+    publish_room(pairing_id, {"event": "closed", "data": ""})
+    _room_subs.pop(pairing_id, None)
 
 
 def notify_all(peer_ids, msg: Message) -> None:

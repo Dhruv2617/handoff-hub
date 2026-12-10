@@ -20,10 +20,15 @@ COPY backend/entrypoint.sh ./
 COPY frontend /app/frontend
 
 RUN uv sync --frozen --no-dev \
+    && useradd --system --create-home --uid 10001 app \
     && mkdir -p /data \
+    && chown -R app:app /app /data \
     && chmod +x entrypoint.sh
 
 EXPOSE 8787
 EXPOSE 8788
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
+    CMD python3 -c "import os,urllib.request; urllib.request.urlopen('http://127.0.0.1:%s/healthz' % os.environ.get('PORT', '8787'), timeout=3)"
 
 CMD ["./entrypoint.sh"]

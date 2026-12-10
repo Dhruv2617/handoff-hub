@@ -164,3 +164,51 @@ def test_mode_proxy_forwards_admin_put_for_the_page_owner(view, conn, two_rooms,
     assert seen["url"] == f"http://relay.test/v1/rooms/{a['pairing_id']}/peers/{a['peer_id']}/mode"
     assert seen["headers"]["X-Admin-Token"] == "adm"
     assert seen["body"] == {"mode": "auto"}
+
+
+def test_operator_status(view):
+    import base64
+
+    assert view.operator_status("Bearer s3cret", None) == 503
+    assert view.operator_status("", "s3cret") == 401
+    assert view.operator_status("Bearer wrong", "s3cret") == 401
+    assert view.operator_status("Bearer s3cret", "s3cret") == 200
+    basic = base64.b64encode(b"admin:s3cret").decode()
+    assert view.operator_status("Basic " + basic, "s3cret") == 200
+    assert view.operator_status("Basic !!!", "s3cret") == 401
+
+
+def test_parse_content_length(view):
+    assert view.parse_content_length(None) == 0
+    assert view.parse_content_length("12") == 12
+    assert view.parse_content_length("999999999") == 65536
+    assert view.parse_content_length("-1") is None
+    assert view.parse_content_length("abc") is None
+
+
+def test_room_state_is_scoped_to_one_room_and_needs_its_token(view, conn, two_rooms):
+    a, b = two_rooms
+    store = Store(conn)
+    store.join_pairing(b["code"], "Quinn", "z")
+    for room in (a, b):
+        store.send(
+            room["peer_id"],
+            __import__("hh_relay.schema", fromlist=["SendInput"]).SendInput(
+                type="update", feature_id="f", text=f"in {room['pairing_id']}", client_msg_id=room["peer_id"]
+            ),
+        )
+    status, body = view.handle_room_state(a["pairing_id"], a["view_token"], conn)
+    assert status == 200
+    assert {m["pairing_id"] for m in body["messages"]} == {a["pairing_id"]}
+    assert {p["pairing_id"] for p in body["peers"]} == {a["pairing_id"]}
+    assert all("view_token_hash" not in p and "token_hash" not in p for p in body["peers"])
+    assert view.handle_room_state(a["pairing_id"], b["view_token"], conn)[0] == 403
+    assert view.handle_room_state(a["pairing_id"], "", conn)[0] == 403
+
+
+def test_send_and_mode_reject_malformed_pairing_id(view, conn, two_rooms, monkeypatch):
+    a, _ = two_rooms
+    monkeypatch.setattr(view, "ADMIN_TOKEN", "adm")
+    assert view.handle_send("../x", {"as": a["view_token"]}, conn, None)[0] == 400
+    assert view.handle_set_mode("a/b", {"as": a["view_token"]}, conn, None)[0] == 400
+    assert not view.ID_RE.match("x" * 65)

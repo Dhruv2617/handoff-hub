@@ -329,7 +329,9 @@ def test_full_room_flow(client):
         body = {"type": type_, "feature_id": "f", "text": text, "client_msg_id": new_ulid(), **extra}
         return client.post("/v1/messages", headers=auth(tokens[who]), json=body)
 
-    with client.stream("GET", f"/v1/rooms/{created['pairing_id']}/stream") as resp:
+    with client.stream(
+        "GET", f"/v1/rooms/{created['pairing_id']}/stream?as={created['view_token']}"
+    ) as resp:
         events = iter_sse(resp)
         assert next(events)["event"] == "roster"
 

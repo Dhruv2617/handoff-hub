@@ -12,11 +12,11 @@ class SendInput(BaseModel):
     type: MessageType
     feature_id: str = Field(min_length=1, max_length=64, pattern=r"^[A-Za-z0-9._-]+$")
     text: str = Field(min_length=1, max_length=32000)
-    in_reply_to: str | None = None
+    in_reply_to: str | None = Field(default=None, max_length=128)
     wait: bool | None = None
-    supersedes: str | None = None
-    to: str | None = None
-    client_msg_id: str
+    supersedes: str | None = Field(default=None, max_length=128)
+    to: str | None = Field(default=None, max_length=64)
+    client_msg_id: str = Field(max_length=128)
 
     @model_validator(mode="after")
     def _check_type_rules(self):

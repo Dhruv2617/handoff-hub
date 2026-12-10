@@ -5,10 +5,21 @@ import { execFileSync } from 'node:child_process';
 // Claude Code itself was launched, so look at the command line of this
 // process's ancestors for the channel flag naming this plugin.
 
-const FLAG = /--(?:dangerously-load-development-channels|channels)\b/;
+const FLAG = /^--(?:dangerously-load-development-channels|channels)(?:=(.*))?$/;
+const PLUGIN_TOKEN = /^plugin:handoff-hub(?:@\S+)?$/;
 
+// The flag is variadic: every token after it up to the next option is a channel.
 export function argsEnableChannel(args: string): boolean {
-  return FLAG.test(args) && args.includes('plugin:handoff-hub');
+  const tokens = args.split(/\s+/).filter(Boolean);
+  for (let i = 0; i < tokens.length; i++) {
+    const m = FLAG.exec(tokens[i]!);
+    if (!m) continue;
+    if (m[1] !== undefined && PLUGIN_TOKEN.test(m[1])) return true;
+    for (let j = i + 1; j < tokens.length && !tokens[j]!.startsWith('-'); j++) {
+      if (PLUGIN_TOKEN.test(tokens[j]!)) return true;
+    }
+  }
+  return false;
 }
 
 export type ProcInfo = { ppid: number; args: string };

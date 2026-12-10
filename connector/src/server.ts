@@ -15,7 +15,7 @@ import {
 import { toJsonSchemaCompat } from '@modelcontextprotocol/sdk/server/zod-json-schema-compat.js';
 
 import { RelayClient } from './relay-client.js';
-import { acquireLock, defaultRelayUrl, fallbackSessionId, loadState, saveState, stateFile, type SessionState } from './state.js';
+import { acquireLock, defaultRelayUrl, fallbackSessionId, loadState, pruneSessions, saveState, stateFile, type SessionState } from './state.js';
 import { buildTools, type Tool } from './tools.js';
 import { startChannel } from './channel.js';
 import { launchedWithChannel } from './channel-flag.js';
@@ -67,6 +67,7 @@ export function createServer(opts: { cwd?: string } = {}): HandoffHubServer {
   // (cwd, sessionId) instead of cwd alone is what lets two sessions in the
   // literal same directory each own an independent pairing -- see state.ts.
   const sessionId = process.env.CLAUDE_CODE_SESSION_ID || fallbackSessionId();
+  pruneSessions();
   const lock = acquireLock(cwd, 'main', sessionId);
 
   let state: SessionState | null = loadState(cwd, sessionId);
@@ -87,9 +88,29 @@ export function createServer(opts: { cwd?: string } = {}): HandoffHubServer {
     return state;
   }
 
-  function save(s: SessionState): void {
+  // Set by cleanupUnpaired: a save from a handler still in flight must not
+  // recreate the state file. A fresh pair_create/pair_join reopens it.
+  let closed = false;
+
+  function save(s: SessionState, opts: { fresh?: boolean } = {}): void {
+    if (opts.fresh) {
+      closed = false;
+    }
+    if (closed) {
+      return;
+    }
     state = s;
     saveState(cwd, s, sessionId);
+  }
+
+  function update(fn: (s: SessionState) => SessionState): SessionState | null {
+    const current = getState();
+    if (!current || closed) {
+      return null;
+    }
+    const next = fn(current);
+    save(next);
+    return next;
   }
 
   let channel: { stop(): void } | null = null;
@@ -117,6 +138,7 @@ export function createServer(opts: { cwd?: string } = {}): HandoffHubServer {
   // otherwise the stream keeps looping on 401s/stale tokens and a later
   // save() (e.g. from set_feature) can resurrect the file from stale state.
   function cleanupUnpaired(): void {
+    closed = true;
     try {
       rmSync(stateFile(cwd, sessionId), { force: true });
     } catch {
@@ -175,9 +197,10 @@ export function createServer(opts: { cwd?: string } = {}): HandoffHubServer {
   const tools = buildTools({
     client: () => client,
     state: getState,
-    save: (s) => {
-      save(s);
+    save: (s, opts) => {
+      save(s, opts);
     },
+    update,
     cwd,
     sessionId,
     owned: () => lock.owned,
@@ -255,6 +278,39 @@ export function createServer(opts: { cwd?: string } = {}): HandoffHubServer {
   };
 }
 
+type ExitProcess = {
+  on(event: string, listener: () => void): unknown;
+  stdin: { on(event: string, listener: () => void): unknown };
+  exit(code?: number): unknown;
+};
+
+/**
+ * Releases the lock however the process ends: normal exit, termination
+ * signals, or Claude Code closing our stdin. `stop` must be idempotent.
+ */
+export function installExitHandlers(stop: () => void, proc: ExitProcess = process): void {
+  let stopped = false;
+  const once = (): void => {
+    if (stopped) return;
+    stopped = true;
+    try {
+      stop();
+    } catch {
+      // Best-effort; the process is going away.
+    }
+  };
+  proc.on('exit', once);
+  const exitAfterStop = (): void => {
+    once();
+    proc.exit(0);
+  };
+  for (const sig of ['SIGTERM', 'SIGINT', 'SIGHUP']) {
+    proc.on(sig, exitAfterStop);
+  }
+  proc.stdin.on('end', exitAfterStop);
+  proc.stdin.on('close', exitAfterStop);
+}
+
 // Entry point: runs the server over stdio when this file is executed
 // directly (e.g. `npx tsx server.ts`, as the plugin's `.mcp.json` does), but
 // not when imported for its exports (tests, other modules).
@@ -269,7 +325,9 @@ const isMain = (() => {
 })();
 
 if (isMain) {
-  createServer()
+  const hub = createServer();
+  installExitHandlers(() => hub.stop());
+  hub
     .connect()
     .catch((err) => {
       console.error(err);

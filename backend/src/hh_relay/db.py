@@ -1,5 +1,14 @@
 import sqlite3
 
+INDEXES = """
+CREATE INDEX IF NOT EXISTS idx_peers_token_hash ON peers(token_hash);
+CREATE INDEX IF NOT EXISTS idx_peers_view_token_hash ON peers(view_token_hash);
+CREATE INDEX IF NOT EXISTS idx_peers_pairing_id ON peers(pairing_id);
+CREATE INDEX IF NOT EXISTS idx_messages_pairing_seq ON messages(pairing_id, seq);
+CREATE INDEX IF NOT EXISTS idx_messages_to_peer ON messages(to_peer);
+CREATE INDEX IF NOT EXISTS idx_pair_codes_pairing_id ON pair_codes(pairing_id);
+"""
+
 SCHEMA = """
 CREATE TABLE pairings (
     id TEXT PRIMARY KEY,
@@ -65,13 +74,15 @@ CREATE TABLE features (
     done_by TEXT NOT NULL DEFAULT '[]',
     PRIMARY KEY(pairing_id, feature_id)
 );
-"""
+""" + INDEXES
 
 
 def open_db(path: str) -> sqlite3.Connection:
     """Open a SQLite connection with Row access and create the schema if missing."""
     conn = sqlite3.connect(path)
     conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA busy_timeout = 5000")
+    conn.execute("PRAGMA journal_mode = WAL")
     exists = conn.execute(
         "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'pairings'"
     ).fetchone()
@@ -92,3 +103,9 @@ def _migrate(conn: sqlite3.Connection) -> None:
     if "view_token_hash" not in columns:
         with conn:
             conn.execute("ALTER TABLE peers ADD COLUMN view_token_hash TEXT")
+    for statement in filter(None, (part.strip() for part in INDEXES.split(";"))):
+        try:
+            with conn:
+                conn.execute(statement)
+        except sqlite3.OperationalError:
+            continue

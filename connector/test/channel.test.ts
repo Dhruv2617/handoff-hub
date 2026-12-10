@@ -286,7 +286,7 @@ describe('startChannel', () => {
     const localOnMessage = onMessageCb;
 
     const before = { ...localState };
-    localOnMessage(m());
+    (localOnMessage(m()) as unknown as Promise<void>).catch(() => {});
     await tick();
     await tick();
     await tick();

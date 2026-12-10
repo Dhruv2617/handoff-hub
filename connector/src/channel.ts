@@ -1,7 +1,8 @@
-import { RelayError, type RelayClient } from './relay-client.js';
+import type { RelayClient } from './relay-client.js';
 import type { Message } from './schema.js';
 import type { SessionState } from './state.js';
-import { formatPush, needsAcceptGate, type FormattedPush } from './format.js';
+import { formatPush, type FormattedPush } from './format.js';
+import { acknowledge, applyIncoming } from './incoming.js';
 
 export type ChannelDeps = {
   client: RelayClient;
@@ -23,32 +24,31 @@ export type ChannelDeps = {
  * a formatted notification to the paired Claude session.
  */
 export function startChannel(deps: ChannelDeps): { stop(): void } {
-  // Tracks question_ids we've seen answered (via an incoming reply) during
-  // this channel's lifetime, so an 'all' wait can be resolved incrementally
-  // across multiple streamed messages. Not persisted: a restart loses partial
-  // progress on a multi-id wait, which only means it waits for all ids again.
-  const answeredQuestionIds = new Set<string>();
+  // Read-modify-write against the current state, never a snapshot held across
+  // an await: other writers (tools, the hook poller) may have saved meanwhile.
+  const update = (fn: (s: SessionState) => SessionState): SessionState => {
+    const next = fn(deps.getState());
+    deps.save(next);
+    return next;
+  };
 
-  // relay-client.ts's stream() reader loop can call onMessage several times
-  // synchronously in the same tick (one chunk holding multiple SSE events),
-  // with no await between calls. Chaining each call onto the previous one's
-  // completion ensures call N+1 never reads state until call N has finished
-  // mutating it (including its deps.save), so concurrent invocations never
-  // race on a stale `state` snapshot.
+  // relay-client.ts's stream() reader loop awaits each onMessage, but
+  // backfill and the stream can overlap, so calls are chained: call N+1 never
+  // reads state until call N has finished mutating it.
   let queue: Promise<void> = Promise.resolve();
 
-  const onMessage = (msg: Message): void => {
-    queue = queue.then(() => handleMessage(msg)).catch((err) => {
-      // A failure here (most likely deps.push rejecting) must not become an
-      // unhandled rejection, and must not be silently swallowed: the
-      // message in question may not have been delivered.
+  // Resolves once the message is handled and rejects if handling failed, so
+  // the stream keeps its resume point and redelivers it after a reconnect.
+  const onMessage = (msg: Message): Promise<void> => {
+    const run = queue.then(() => handleMessage(msg));
+    queue = run.catch((err) => {
       console.error('[channel] failed to handle incoming message', err);
     });
+    return run;
   };
 
   const handleMessage = async (msg: Message): Promise<void> => {
-    let state = deps.getState();
-    if (msg.seq <= state.lastSeenSeq) {
+    if (msg.seq <= deps.getState().lastSeenSeq) {
       return;
     }
     // The room page can flip this member between manual and auto, so the relay
@@ -56,70 +56,46 @@ export function startChannel(deps: ChannelDeps): { stop(): void } {
     try {
       const me = await deps.client.me();
       const relayMode = me.peer?.mode;
-      if (relayMode && relayMode !== state.mode) {
-        state = { ...state, mode: relayMode };
-        deps.save(state);
+      if (relayMode && relayMode !== deps.getState().mode) {
+        update((s) => ({ ...s, mode: relayMode }));
       }
     } catch {
       // keep local mode
     }
 
-    let pending = state.pending;
-    if (state.mode === 'manual' && needsAcceptGate(msg.type)) {
-      pending = { ...pending, [msg.msg_id]: msg };
-    } else {
-      try {
-        await deps.client.setStatus(msg.msg_id, 'accepted', undefined);
-      } catch (e) {
-        // A broadcast can be accepted by several members; the relay answers
-        // later ones with already_set. That is not a delivery failure.
-        if (!(e instanceof RelayError && e.code === 'already_set')) {
-          throw e;
-        }
-      }
-    }
+    await acknowledge(deps.client, deps.getState(), msg);
 
-    let resumeIds: string[] | undefined;
-    let waits = state.waits;
-    // A real `reply` message (see backend/src/hh_relay/schema.py's Message
-    // and store.py's reply-construction) always has question_id: null -- the
-    // id of the question it answers is carried in in_reply_to instead.
-    // question_id is only ever set on the *question* message itself. So the
-    // id that resolves a wait_for/ask(wait=true) is in_reply_to for a reply,
-    // never msg.question_id.
-    const answeredQuestionId = msg.type === 'reply' ? msg.in_reply_to : null;
-    if (answeredQuestionId) {
-      answeredQuestionIds.add(answeredQuestionId);
-      const remaining: SessionState['waits'] = [];
-      for (const w of state.waits) {
-        if (!w.ids.includes(answeredQuestionId)) {
-          remaining.push(w);
-          continue;
-        }
-        const satisfied = w.mode === 'any' || w.ids.every((id) => answeredQuestionIds.has(id));
-        if (satisfied) {
-          resumeIds = w.ids;
-        } else {
-          remaining.push(w);
-        }
-      }
-      waits = remaining;
-    }
-
-    const partnerName = state.peers[msg.from_peer]?.name ?? 'a room member';
-    const formatted = formatPush(msg, { mode: state.mode, partnerName, resumeIds });
+    const before = deps.getState();
+    const partnerName = before.peers[msg.from_peer]?.name ?? 'a room member';
+    const { resumeIds } = applyIncoming(before, msg);
+    const formatted = formatPush(msg, { mode: before.mode, partnerName, resumeIds });
 
     // Push before persisting lastSeenSeq/pending/waits: if push throws, the
-    // message must not be marked as seen/delivered, so a retry/redelivery
-    // path can still pick it up later.
+    // message must not be marked as seen/delivered, so redelivery can pick it up.
     await deps.push(formatted);
 
-    deps.save({
-      ...state,
-      pending,
-      waits,
-      lastSeenSeq: msg.seq,
-    });
+    update((s) => applyIncoming(s, msg).state);
+  };
+
+  // After any (re)connect, fetch what the stream may have missed (e.g. while
+  // the process slept); handleMessage drops anything already seen by seq.
+  const backfill = async (): Promise<void> => {
+    try {
+      let after = deps.getState().lastSeenSeq;
+      for (let page = 0; page < 10; page++) {
+        const msgs = await deps.client.list(after, 100);
+        const ownId = deps.getState().peerId;
+        for (const m of msgs) {
+          if (m.from_peer !== ownId) {
+            await onMessage(m);
+          }
+          after = Math.max(after, m.seq);
+        }
+        if (msgs.length < 100) break;
+      }
+    } catch {
+      // Best-effort; the stream's Last-Event-ID resume still applies.
+    }
   };
 
   const onUnpaired = (): void => {
@@ -131,20 +107,20 @@ export function startChannel(deps: ChannelDeps): { stop(): void } {
   // this stream opened and 'left' for every member that goes away; mirror both
   // into the persisted roster so names resolve for pushes, inbox and hooks.
   const onPaired = (peer: { id: string; name: string; role: string }): void => {
-    const state = deps.getState();
-    const known = state.peers[peer.id];
+    const known = deps.getState().peers[peer.id];
     if (known && known.name === peer.name && known.role === peer.role) {
       return;
     }
-    deps.save({ ...state, peers: { ...state.peers, [peer.id]: { name: peer.name, role: peer.role } } });
+    update((s) => ({ ...s, peers: { ...s.peers, [peer.id]: { name: peer.name, role: peer.role } } }));
   };
   const onLeft = (peerId: string): void => {
-    const state = deps.getState();
-    if (!(peerId in state.peers)) {
+    if (!(peerId in deps.getState().peers)) {
       return;
     }
-    const { [peerId]: _gone, ...rest } = state.peers;
-    deps.save({ ...state, peers: rest });
+    update((s) => {
+      const { [peerId]: _gone, ...rest } = s.peers;
+      return { ...s, peers: rest };
+    });
   };
   // Every (re)connect: pull the authoritative roster. 'paired'/'left' events
   // only cover changes seen while connected, so after a sleep or reconnect the
@@ -157,11 +133,13 @@ export function startChannel(deps: ChannelDeps): { stop(): void } {
         for (const p of me.peers) {
           peers[p.id] = { name: p.name, role: p.role };
         }
-        const current = deps.getState();
-        deps.save({ ...current, peers, mode: me.peer?.mode ?? current.mode });
+        update((current) => ({ ...current, peers, mode: me.peer?.mode ?? current.mode }));
       })
       .catch(() => {
         // Best-effort; the event stream keeps the roster roughly current.
+      })
+      .finally(() => {
+        void backfill();
       });
   };
   const handle = deps.client.stream(deps.getState().lastSeenSeq, onMessage, onUnpaired, onPaired, onLeft, onOpen);

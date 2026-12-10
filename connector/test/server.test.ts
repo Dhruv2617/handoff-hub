@@ -226,3 +226,30 @@ describe('createServer / launch-flag detection', () => {
     created.stop();
   });
 });
+
+describe('createServer / closed after unpair', () => {
+  test('a save from an in-flight handler after cleanupUnpaired does not recreate the state file', async () => {
+    saveState(cwd, baseState(), TEST_SESSION_ID);
+    const { createServer } = await import('../src/server.js');
+    const created = createServer({ cwd });
+    const deps = startChannelMock.mock.calls[0]![0] as { save(s: SessionState): void; onUnpaired(): void };
+    deps.onUnpaired();
+    expect(loadState(cwd, TEST_SESSION_ID)).toBeNull();
+    deps.save(baseState({ lastSeenSeq: 9 }));
+    expect(loadState(cwd, TEST_SESSION_ID)).toBeNull();
+    created.stop();
+  });
+
+  test('pair_create after unpair reopens saving', async () => {
+    const { createServer } = await import('../src/server.js');
+    saveState(cwd, baseState(), TEST_SESSION_ID);
+    const created = createServer({ cwd });
+    const deps = startChannelMock.mock.calls[0]![0] as { onUnpaired(): void };
+    deps.onUnpaired();
+    const handler = (created.server as any)._requestHandlers.get('tools/call');
+    const res = await handler({ method: 'tools/call', params: { name: 'pair_create', arguments: {} } }, {});
+    expect(res.content[0].text).toContain('Room created');
+    expect(loadState(cwd, TEST_SESSION_ID)).not.toBeNull();
+    created.stop();
+  });
+});

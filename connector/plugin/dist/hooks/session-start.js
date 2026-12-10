@@ -42,12 +42,28 @@ function stateFile(cwd, sessionId) {
 }
 function parentPid(pid) {
   try {
-    const out = (0, import_node_child_process.execFileSync)("ps", ["-o", "ppid=", "-p", String(pid)], { encoding: "utf8" }).trim();
+    const out = (0, import_node_child_process.execFileSync)("ps", ["-o", "ppid=", "-p", String(pid)], { encoding: "utf8", timeout: 2e3 }).trim();
     const n = parseInt(out, 10);
     return Number.isNaN(n) ? null : n;
   } catch {
     return null;
   }
+}
+var startCache = /* @__PURE__ */ new Map();
+function processStart(pid) {
+  if (startCache.has(pid)) return startCache.get(pid);
+  let start = null;
+  try {
+    start = (0, import_node_child_process.execFileSync)("ps", ["-o", "lstart=", "-p", String(pid)], { encoding: "utf8", timeout: 2e3 }).trim() || null;
+  } catch {
+    start = null;
+  }
+  startCache.set(pid, start);
+  return start;
+}
+function fallbackPid(sessionId) {
+  const m = sessionId ? /^p(\d+)$/.exec(sessionId) : null;
+  return m ? Number(m[1]) : null;
 }
 function resolveHookSessionId(cwd, sessionId) {
   if (sessionId && (0, import_node_fs.existsSync)(stateFile(cwd, sessionId))) {
@@ -86,8 +102,20 @@ function readStateFile(file) {
     return null;
   }
 }
+function ownerChanged(state, sessionId) {
+  const pid = fallbackPid(sessionId);
+  if (pid === null || state.claudePid === void 0) return false;
+  if (state.claudePid !== pid) return true;
+  if (!state.claudeStart) return false;
+  const now = processStart(pid);
+  return now !== null && now !== state.claudeStart;
+}
 function loadState(cwd, sessionId) {
   const direct = readStateFile(stateFile(cwd, sessionId));
+  if (direct && ownerChanged(direct, sessionId)) {
+    safeUnlink(stateFile(cwd, sessionId));
+    return null;
+  }
   if (direct || !sessionId) {
     return direct;
   }
@@ -102,12 +130,45 @@ function loadState(cwd, sessionId) {
   }
   return legacy;
 }
+function ensureSessionsDir() {
+  const dir = sessionsDir();
+  (0, import_node_fs.mkdirSync)(dir, { recursive: true, mode: 448 });
+  try {
+    (0, import_node_fs.chmodSync)(dir, 448);
+  } catch {
+  }
+}
 function saveState(cwd, state, sessionId) {
   const file = stateFile(cwd, sessionId);
-  (0, import_node_fs.mkdirSync)(import_node_path.default.dirname(file), { recursive: true });
+  ensureSessionsDir();
+  const fbPid = fallbackPid(sessionId);
+  if (fbPid !== null && state.claudePid === void 0) {
+    const start = processStart(fbPid);
+    state = { ...state, claudePid: fbPid, ...start ? { claudeStart: start } : {} };
+  }
   const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
   (0, import_node_fs.writeFileSync)(tmp, JSON.stringify(state, null, 2), { mode: 384 });
   (0, import_node_fs.renameSync)(tmp, file);
+}
+function safeUnlink(file) {
+  try {
+    (0, import_node_fs.unlinkSync)(file);
+  } catch {
+  }
+}
+var HOUR_MS = 60 * 60 * 1e3;
+var DAY_MS = 24 * HOUR_MS;
+
+// src/format.ts
+function sanitizeName(name) {
+  const cleaned = String(name ?? "").replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, " ").replace(/[\[\]<>{}]/g, "").replace(/\s+/g, " ").trim().slice(0, 40).trim();
+  return cleaned || "a room member";
+}
+
+// src/incoming.ts
+var WAIT_TTL_MS = 24 * 60 * 60 * 1e3;
+function activeWaits(waits, now = Date.now()) {
+  return waits.filter((w) => w.createdAt === void 0 || now - w.createdAt <= WAIT_TTL_MS);
 }
 
 // plugin/hooks/session-start.ts
@@ -124,7 +185,7 @@ function readStdin() {
 }
 function describeMessage(m) {
   const id = m.question_id ?? m.msg_id;
-  return `${m.type} ${id}`;
+  return `${sanitizeName(m.type)} ${sanitizeName(id)}`;
 }
 async function main() {
   const raw = await readStdin();
@@ -139,9 +200,10 @@ async function main() {
   }
   const unread = Object.values(state.pending);
   const unreadDesc = unread.map(describeMessage).join(", ");
-  const openQuestionIds = state.waits.flatMap((w) => w.ids);
+  const answered = new Set(state.answeredQuestionIds ?? []);
+  const openQuestionIds = activeWaits(state.waits).flatMap((w) => w.ids).filter((id) => !answered.has(id)).map(sanitizeName);
   const lines = [
-    `Handoff Hub: room with ${Object.values(state.peers).map((p) => p.name).join(", ")}, mode ${state.mode}.`,
+    `Handoff Hub: room with ${Object.values(state.peers).map((p) => sanitizeName(p.name)).join(", ")}, mode ${state.mode}.`,
     `${unread.length} unread${unread.length > 0 ? `: ${unreadDesc}` : ""}.`,
     `Open questions you asked: ${openQuestionIds.length > 0 ? openQuestionIds.join(", ") : "none"}.`,
     "Call inbox() to read."

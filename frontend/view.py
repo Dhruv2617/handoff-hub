@@ -8,16 +8,21 @@ secret is exposed by reading the db. The admin proxy below is the one
 exception: it forwards DELETE requests to the relay's own admin routes,
 attaching HH_ADMIN_TOKEN itself (read from this process's environment --
 the same container as the relay, via backend/entrypoint.sh, so the same
-Fly secret reaches both). The browser making that request never sees or
-stores the token: it's a plain same-origin fetch with no header of its
-own. That also means anyone who can load this page can now trigger those
-deletes -- acceptable for a dev-only, not-publicly-linked viewer, but
-worth knowing if that assumption changes.
+Fly secret reaches both).
+
+The global dump (/api/state) and the admin proxy require the operator
+credential, which is HH_ADMIN_TOKEN itself sent as HTTP Basic (password) or
+Bearer; with HH_ADMIN_TOKEN unset those routes refuse. A room page is
+authorised by that room's view token (X-View-Token header, or the legacy
+?as= query) and only ever sees its own room.
 """
 
+import base64
 import hashlib
+import hmac
 import json
 import os
+import re
 import sqlite3
 import urllib.error
 import urllib.parse
@@ -39,6 +44,41 @@ INDEX_HTML = HERE / "index.html"
 ROOM_HTML = HERE / "room.html"
 STATIC_FILES = {"/room-logic.js": ("room-logic.js", "application/javascript")}
 SEND_TYPES = ("update", "handoff", "question")
+MAX_BODY = 65536
+ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+
+
+def operator_status(authorization: str, admin_token: str | None) -> int:
+    """200 when `authorization` (Basic password or Bearer) is the operator
+    credential, 401 when it is not, 503 when no credential is configured."""
+    if not admin_token:
+        return 503
+    scheme, _, value = (authorization or "").partition(" ")
+    scheme = scheme.lower()
+    candidate = ""
+    if scheme == "bearer":
+        candidate = value.strip()
+    elif scheme == "basic":
+        try:
+            candidate = base64.b64decode(value.strip()).decode().partition(":")[2]
+        except (ValueError, UnicodeDecodeError):
+            candidate = ""
+    if candidate and hmac.compare_digest(candidate.encode(), admin_token.encode()):
+        return 200
+    return 401
+
+
+def parse_content_length(raw: str | None) -> int | None:
+    """Content-Length clamped to 0..MAX_BODY, or None when invalid/negative."""
+    if raw is None:
+        return 0
+    try:
+        length = int(raw)
+    except ValueError:
+        return None
+    if length < 0:
+        return None
+    return min(length, MAX_BODY)
 
 
 def resolve_view_token(conn, pairing_id: str, view_token: str) -> dict | None:
@@ -92,6 +132,8 @@ def post_json(url: str, headers: dict, body: dict, method: str = "POST") -> tupl
 def handle_send(pairing_id: str, payload: dict, conn, post_fn) -> tuple[int, dict]:
     """Core of POST /api/room/<id>/send: send a message as the member who owns
     the page's view token. Returns (status, body); no sockets of its own."""
+    if not ID_RE.match(pairing_id):
+        return 400, {"error": "bad_id"}
     peer = resolve_view_token(conn, pairing_id, str(payload.get("as", "")))
     if peer is None:
         return 403, {"error": "bad_view_token"}
@@ -121,6 +163,8 @@ def handle_set_mode(pairing_id: str, payload: dict, conn, put_fn) -> tuple[int, 
     """Core of POST /api/room/<id>/mode: switch the page owner between manual
     (ask before acting) and auto (accept immediately). The relay stores it and
     the member's connector reads it back."""
+    if not ID_RE.match(pairing_id):
+        return 400, {"error": "bad_id"}
     peer = resolve_view_token(conn, pairing_id, str(payload.get("as", "")))
     if peer is None:
         return 403, {"error": "bad_view_token"}
@@ -133,6 +177,39 @@ def handle_set_mode(pairing_id: str, payload: dict, conn, put_fn) -> tuple[int, 
     status, body = put_fn(url, {"X-Admin-Token": ADMIN_TOKEN}, {"mode": mode})
     # The relay answers 204 (no body); a 204 must not carry one, so report 200.
     return (200, {"mode": mode}) if status == 204 else (status, body)
+
+
+def fetch_room_state(conn, pairing_id: str) -> dict:
+    """Everything one room page needs, scoped to that single room."""
+    conn.row_factory = sqlite3.Row
+    peers = [
+        dict(r)
+        for r in conn.execute(
+            "SELECT id, pairing_id, name, role, prefix, mode, last_seen, delivery FROM peers"
+            " WHERE pairing_id = ? ORDER BY rowid",
+            (pairing_id,),
+        )
+    ]
+    names = {p["id"]: p["name"] for p in peers}
+    messages = [
+        dict(r)
+        for r in conn.execute(
+            "SELECT msg_id, pairing_id, feature_id, from_peer, to_peer, seq, type, "
+            "text, question_id, in_reply_to, status, created_at FROM messages "
+            "WHERE pairing_id = ? ORDER BY seq DESC LIMIT 200",
+            (pairing_id,),
+        )
+    ]
+    for m in messages:
+        m["from_name"] = names.get(m["from_peer"], m["from_peer"])
+        m["to_name"] = names.get(m["to_peer"], m["to_peer"])
+    return {"peers": peers, "messages": messages}
+
+
+def handle_room_state(pairing_id: str, view_token: str, conn) -> tuple[int, dict]:
+    if resolve_view_token(conn, pairing_id, view_token) is None:
+        return 403, {"error": "bad_view_token"}
+    return 200, fetch_room_state(conn, pairing_id)
 
 
 def fetch_state() -> dict:
@@ -168,39 +245,59 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         pass
 
+    def end_headers(self):
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("Cache-Control", "no-store")
+        super().end_headers()
+
+    def _view_token(self, query: str = "") -> str:
+        header = self.headers.get("X-View-Token")
+        if header:
+            return header
+        return (urllib.parse.parse_qs(query).get("as") or [""])[0]
+
+    def _require_operator(self) -> bool:
+        status = operator_status(self.headers.get("Authorization", ""), ADMIN_TOKEN)
+        if status == 200:
+            return True
+        error = "admin_disabled" if status == 503 else "unauthorized"
+        self._json_response(status, {"error": error})
+        return False
+
+    def _with_conn(self, fn) -> tuple[int, dict]:
+        conn = sqlite3.connect(f"file:{DB_PATH}?mode=ro", uri=True)
+        try:
+            return fn(conn)
+        except sqlite3.OperationalError as exc:
+            return 503, {"error": str(exc)}
+        finally:
+            conn.close()
+
     def do_GET(self):
-        if self.path == "/api/state":
+        path_only, _, query = self.path.partition("?")
+        if path_only == "/api/state":
+            if not self._require_operator():
+                return
             try:
-                body = json.dumps(fetch_state()).encode()
-                status = 200
+                self._json_response(200, fetch_state())
             except sqlite3.OperationalError as exc:
-                body = json.dumps({"error": str(exc)}).encode()
-                status = 503
-            self.send_response(status)
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
+                self._json_response(503, {"error": str(exc)})
             return
 
-        if self.path in ("/", "/index.html"):
+        if path_only in ("/", "/index.html"):
             self._file_response(INDEX_HTML, "text/html")
             return
-        path_only = self.path.split("?", 1)[0]
         if path_only == "/api/config":
             self._json_response(200, {"relay_url": PUBLIC_RELAY_URL})
             return
         parts = path_only.strip("/").split("/")
-        if len(parts) == 4 and parts[:2] == ["api", "room"] and parts[3] == "whoami":
-            query = urllib.parse.parse_qs(self.path.partition("?")[2])
-            token = (query.get("as") or [""])[0]
-            conn = sqlite3.connect(f"file:{DB_PATH}?mode=ro", uri=True)
-            try:
-                status, body = handle_whoami(parts[2], token, conn)
-            except sqlite3.OperationalError as exc:
-                status, body = 503, {"error": str(exc)}
-            finally:
-                conn.close()
+        if len(parts) == 4 and parts[:2] == ["api", "room"] and parts[3] in ("whoami", "state"):
+            if not ID_RE.match(parts[2]):
+                self._json_response(400, {"error": "bad_id"})
+                return
+            token = self._view_token(query)
+            handler = handle_whoami if parts[3] == "whoami" else handle_room_state
+            status, body = self._with_conn(lambda conn: handler(parts[2], token, conn))
             self._json_response(status, body)
             return
         if len(parts) == 2 and parts[0] == "room":
@@ -215,26 +312,30 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         # /api/room/<pairing_id>/send -> relay POST /v1/rooms/<id>/peers/<peer>/send
-        parts = self.path.split("?", 1)[0].strip("/").split("/")
+        path_only, _, query = self.path.partition("?")
+        parts = path_only.strip("/").split("/")
         if len(parts) == 4 and parts[:2] == ["api", "room"] and parts[3] in ("send", "mode"):
+            if not ID_RE.match(parts[2]):
+                self._json_response(400, {"error": "bad_id"})
+                return
+            length = parse_content_length(self.headers.get("Content-Length"))
+            if length is None:
+                self._json_response(400, {"error": "bad_content_length"})
+                return
             try:
-                length = int(self.headers.get("Content-Length", "0"))
                 payload = json.loads(self.rfile.read(length) or b"{}")
                 if not isinstance(payload, dict):
                     raise ValueError("not an object")
             except ValueError:
                 self._json_response(400, {"error": "schema_invalid"})
                 return
-            conn = sqlite3.connect(f"file:{DB_PATH}?mode=ro", uri=True)
-            try:
-                if parts[3] == "mode":
-                    status, body = handle_set_mode(parts[2], payload, conn, put_json)
-                else:
-                    status, body = handle_send(parts[2], payload, conn, post_json)
-            except sqlite3.OperationalError as exc:
-                status, body = 503, {"error": str(exc)}
-            finally:
-                conn.close()
+            token = self._view_token(query)
+            if token:
+                payload["as"] = token
+            handler, relay_fn = (
+                (handle_set_mode, put_json) if parts[3] == "mode" else (handle_send, post_json)
+            )
+            status, body = self._with_conn(lambda conn: handler(parts[2], payload, conn, relay_fn))
             self._json_response(status, body)
             return
         self.send_response(404)
@@ -255,17 +356,19 @@ class Handler(BaseHTTPRequestHandler):
     def do_DELETE(self):
         # /api/admin/pairings/<id> -> relay DELETE /v1/admin/pairings/<id>
         # /api/admin/peers/<id>    -> relay DELETE /v1/admin/peers/<id>
-        parts = self.path.strip("/").split("/")
+        parts = self.path.split("?", 1)[0].strip("/").split("/")
         if len(parts) == 4 and parts[:2] == ["api", "admin"] and parts[2] in ("pairings", "peers"):
+            if not self._require_operator():
+                return
+            if not ID_RE.match(parts[3]):
+                self._json_response(400, {"error": "bad_id"})
+                return
             self._forward_admin_delete(parts[2], parts[3])
             return
         self.send_response(404)
         self.end_headers()
 
     def _forward_admin_delete(self, kind: str, resource_id: str) -> None:
-        if not ADMIN_TOKEN:
-            self._json_response(503, {"error": "admin_disabled"})
-            return
         url = f"{RELAY_URL}/v1/admin/{kind}/{resource_id}"
         req = urllib.request.Request(url, method="DELETE", headers={"X-Admin-Token": ADMIN_TOKEN})
         try:

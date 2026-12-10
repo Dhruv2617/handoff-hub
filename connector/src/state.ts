@@ -1,6 +1,17 @@
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  statSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { Message, Mode } from './schema.js';
@@ -19,7 +30,14 @@ export type SessionState = {
   featureId: string;
   lastSeenSeq: number;
   pending: Record<string, Message>;
-  waits: { ids: string[]; mode: 'all' | 'any' }[];
+  waits: { ids: string[]; mode: 'all' | 'any'; createdAt?: number }[];
+  // Question ids already answered (or rejected), so a wait_for registered after
+  // the reply arrived resolves at once.
+  answeredQuestionIds?: string[];
+  // Set when state is keyed by the `p<pid>` fallback: the Claude process and its
+  // start time, so a reused pid is not mistaken for the original session.
+  claudePid?: number;
+  claudeStart?: string;
   // Auto-detected once per MCP session, from the client's declared
   // capabilities at `initialized` (server.ts's `oninitialized`): whether the
   // connected Claude Code understands `notifications/claude/channel` pushes.
@@ -97,12 +115,31 @@ export function fallbackSessionId(): string {
 
 function parentPid(pid: number): number | null {
   try {
-    const out = execFileSync('ps', ['-o', 'ppid=', '-p', String(pid)], { encoding: 'utf8' }).trim();
+    const out = execFileSync('ps', ['-o', 'ppid=', '-p', String(pid)], { encoding: 'utf8', timeout: 2000 }).trim();
     const n = parseInt(out, 10);
     return Number.isNaN(n) ? null : n;
   } catch {
     return null;
   }
+}
+
+const startCache = new Map<number, string | null>();
+
+function processStart(pid: number): string | null {
+  if (startCache.has(pid)) return startCache.get(pid)!;
+  let start: string | null = null;
+  try {
+    start = execFileSync('ps', ['-o', 'lstart=', '-p', String(pid)], { encoding: 'utf8', timeout: 2000 }).trim() || null;
+  } catch {
+    start = null;
+  }
+  startCache.set(pid, start);
+  return start;
+}
+
+function fallbackPid(sessionId?: string): number | null {
+  const m = sessionId ? /^p(\d+)$/.exec(sessionId) : null;
+  return m ? Number(m[1]) : null;
 }
 
 /**
@@ -176,8 +213,21 @@ function readStateFile(file: string): SessionState | null {
   }
 }
 
+function ownerChanged(state: SessionState, sessionId?: string): boolean {
+  const pid = fallbackPid(sessionId);
+  if (pid === null || state.claudePid === undefined) return false;
+  if (state.claudePid !== pid) return true;
+  if (!state.claudeStart) return false;
+  const now = processStart(pid);
+  return now !== null && now !== state.claudeStart;
+}
+
 export function loadState(cwd: string, sessionId?: string): SessionState | null {
   const direct = readStateFile(stateFile(cwd, sessionId));
+  if (direct && ownerChanged(direct, sessionId)) {
+    safeUnlink(stateFile(cwd, sessionId));
+    return null;
+  }
   if (direct || !sessionId) {
     return direct;
   }
@@ -202,9 +252,24 @@ export function loadState(cwd: string, sessionId?: string): SessionState | null 
   return legacy;
 }
 
+function ensureSessionsDir(): void {
+  const dir = sessionsDir();
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  try {
+    chmodSync(dir, 0o700);
+  } catch {
+    // Best-effort.
+  }
+}
+
 export function saveState(cwd: string, state: SessionState, sessionId?: string): void {
   const file = stateFile(cwd, sessionId);
-  mkdirSync(path.dirname(file), { recursive: true });
+  ensureSessionsDir();
+  const fbPid = fallbackPid(sessionId);
+  if (fbPid !== null && state.claudePid === undefined) {
+    const start = processStart(fbPid);
+    state = { ...state, claudePid: fbPid, ...(start ? { claudeStart: start } : {}) };
+  }
   const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
   writeFileSync(tmp, JSON.stringify(state, null, 2), { mode: 0o600 });
   renameSync(tmp, file);
@@ -231,41 +296,61 @@ export function acquireLock(
   // blocked by the main MCP server process's lock, which it holds for its
   // entire lifetime (see I7 in the final-review fix wave).
   const lockFile = kind === 'main' ? `${file}.lock` : `${file}.${kind}.lock`;
-  mkdirSync(path.dirname(file), { recursive: true });
+  ensureSessionsDir();
 
-  const tryWrite = (): boolean => {
+  const ownPid = String(process.pid);
+  // Only remove the lock if it still carries our pid, so a release after a
+  // takeover by another process never deletes the new owner's lock.
+  const release = (): void => {
     try {
-      writeFileSync(lockFile, String(process.pid), { flag: 'wx' });
-      return true;
+      if (readFileSync(lockFile, 'utf8').trim() === ownPid) {
+        unlinkSync(lockFile);
+      }
     } catch {
-      return false;
+      // Already gone; nothing to do.
+    }
+  };
+  const owned = { owned: true, release };
+
+  try {
+    writeFileSync(lockFile, ownPid, { flag: 'wx' });
+    return owned;
+  } catch {
+    // Lock exists; fall through to the staleness check.
+  }
+
+  const readPid = (): number | null => {
+    try {
+      const n = parseInt(readFileSync(lockFile, 'utf8').trim(), 10);
+      return Number.isNaN(n) ? null : n;
+    } catch {
+      return null;
     }
   };
 
-  if (tryWrite()) {
-    return { owned: true, release: () => safeUnlink(lockFile) };
+  const existingPid = readPid();
+  if (existingPid !== null && isAlive(existingPid)) {
+    return { owned: false, release: () => {} };
   }
 
-  // Lock exists. Check whether its owner is still alive; if not, take over.
-  let existingPid: number | null = null;
+  // Stale (dead owner or unreadable). Replace it atomically: stage a
+  // pid-stamped temp file, re-check the lock still holds the pid we judged
+  // stale, rename over it, then confirm we are the one it names.
+  const tmp = `${lockFile}.${process.pid}.${Date.now()}.tmp`;
   try {
-    existingPid = parseInt(readFileSync(lockFile, 'utf8').trim(), 10);
+    writeFileSync(tmp, ownPid, { mode: 0o600 });
+    if (readPid() !== existingPid) {
+      safeUnlink(tmp);
+      return { owned: false, release: () => {} };
+    }
+    renameSync(tmp, lockFile);
   } catch {
-    existingPid = null;
+    safeUnlink(tmp);
+    return { owned: false, release: () => {} };
   }
-
-  const stale = existingPid === null || Number.isNaN(existingPid) || !isAlive(existingPid);
-  if (stale) {
-    try {
-      unlinkSync(lockFile);
-    } catch {
-      // Ignore: another process may have removed it concurrently.
-    }
-    if (tryWrite()) {
-      return { owned: true, release: () => safeUnlink(lockFile) };
-    }
+  if (readPid() === process.pid) {
+    return owned;
   }
-
   return { owned: false, release: () => {} };
 }
 
@@ -274,6 +359,52 @@ function safeUnlink(file: string): void {
     unlinkSync(file);
   } catch {
     // Already gone; nothing to do.
+  }
+}
+
+const HOUR_MS = 60 * 60 * 1000;
+const DAY_MS = 24 * HOUR_MS;
+
+/**
+ * Best-effort cleanup of sessions-dir leftovers: dead-pid lock files, stale
+ * *.tmp files, and state files whose owner is long gone. Never throws.
+ */
+export function pruneSessions(now: number = Date.now()): void {
+  try {
+    const dir = sessionsDir();
+    for (const name of readdirSync(dir)) {
+      const file = path.join(dir, name);
+      try {
+        const mtime = statSync(file).mtimeMs;
+        if (name.endsWith('.tmp')) {
+          if (now - mtime > HOUR_MS) safeUnlink(file);
+        } else if (name.endsWith('.lock')) {
+          const pid = parseInt(readFileSync(file, 'utf8').trim(), 10);
+          if (Number.isNaN(pid) || !isAlive(pid)) safeUnlink(file);
+        } else if (name.endsWith('.json')) {
+          if (existsSync(`${file}.lock`) && isLockLive(`${file}.lock`)) continue;
+          const state = readStateFile(file);
+          const owner = state?.claudePid;
+          const age = now - mtime;
+          if ((owner !== undefined && !isAlive(owner) && age > 7 * DAY_MS) || age > 30 * DAY_MS) {
+            safeUnlink(file);
+          }
+        }
+      } catch {
+        // Skip entries that vanish or cannot be read.
+      }
+    }
+  } catch {
+    // No sessions dir yet, or unreadable: nothing to prune.
+  }
+}
+
+function isLockLive(lockFile: string): boolean {
+  try {
+    const pid = parseInt(readFileSync(lockFile, 'utf8').trim(), 10);
+    return !Number.isNaN(pid) && isAlive(pid);
+  } catch {
+    return false;
   }
 }
 

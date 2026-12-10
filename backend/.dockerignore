@@ -1,0 +1,7 @@
+relay.db
+relay.db-*
+.venv
+__pycache__
+*.pyc
+tests
+.pytest_cache

@@ -15,7 +15,8 @@ import { appendFileSync, mkdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { loadState, saveState, acquireLock, homeDir, stateFile, resolveHookSessionId } from '../../src/state.js';
 import { RelayClient } from '../../src/relay-client.js';
-import { formatPush, needsAcceptGate } from '../../src/format.js';
+import { formatPush } from '../../src/format.js';
+import { acknowledge, applyIncoming } from '../../src/incoming.js';
 
 function readStdin(): Promise<string> {
   return new Promise((resolve) => {
@@ -139,38 +140,34 @@ async function main(): Promise<void> {
       return;
     }
 
-    // Re-read state: it may have moved on (e.g. via the MCP channel, or a
-    // concurrent request) while this long-poll was in flight.
-    const latest = loadState(cwd, sessionId) ?? state;
-    const mode = latest.mode;
-
-    let maxSeq = latest.lastSeenSeq;
-    let pending = latest.pending;
+    // Same handling as channel.ts, via the shared incoming module: mark
+    // accepted/delivered on the relay, queue gated messages, resolve waits.
+    // State is re-read per message because it may have moved on (the MCP
+    // channel, tools) while the long-poll was in flight.
+    let delivered = 0;
     for (const msg of messages) {
-      if (msg.seq <= latest.lastSeenSeq) {
+      const current = loadState(cwd, sessionId) ?? state;
+      if (msg.seq <= current.lastSeenSeq) {
         continue;
       }
-      if (mode === 'manual' && needsAcceptGate(msg.type)) {
-        // Mirror channel.ts's manual-mode path: without this, accept_message
-        // later finds nothing in state.pending for a message this poller
-        // already reported, and reports "No pending message" even though the
-        // poller found it. Only handoff/question are gated this way --
-        // reply/update/done/rejected are revealed directly (see
-        // needsAcceptGate), so they're never added to pending here either.
-        pending = { ...pending, [msg.msg_id]: msg };
+      try {
+        await acknowledge(client, current, msg);
+      } catch (e) {
+        log(sessionId, `acknowledge failed for seq ${msg.seq}: ${e instanceof Error ? e.message : String(e)}`);
+        break;
       }
-      const partnerName = latest.peers[msg.from_peer]?.name ?? 'a room member';
-      const formatted = formatPush(msg, { mode, partnerName });
+      const partnerName = current.peers[msg.from_peer]?.name ?? 'a room member';
+      const { resumeIds } = applyIncoming(current, msg);
+      const formatted = formatPush(msg, { mode: current.mode, partnerName, resumeIds });
       process.stderr.write(formatted.content + '\n');
-      if (msg.seq > maxSeq) {
-        maxSeq = msg.seq;
-      }
+      const fresh = loadState(cwd, sessionId) ?? current;
+      saveState(cwd, applyIncoming(fresh, msg).state, sessionId);
+      delivered = msg.seq;
     }
 
-    if (maxSeq > latest.lastSeenSeq) {
-      saveState(cwd, { ...latest, pending, lastSeenSeq: maxSeq }, sessionId);
+    if (delivered > 0) {
       process.exitCode = 2;
-      log(sessionId, `wake: delivered up to seq ${maxSeq}`);
+      log(sessionId, `wake: delivered up to seq ${delivered}`);
     }
   } finally {
     lock.release();

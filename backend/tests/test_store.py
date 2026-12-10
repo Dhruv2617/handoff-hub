@@ -340,3 +340,53 @@ def test_join_makes_a_duplicate_display_name_unique_within_the_room(store):
     names = [p["name"] for p in store.peers_of(a["pairing_id"])]
     assert names == ["Dhruv2617", "Dhruv2617 2", "dhruv2617 3"]
     assert b["peers"][0]["name"] == "Dhruv2617"
+
+
+def test_purge_closed_removes_old_closed_rooms_only(store, clock):
+    old = store.create_pairing("Dhruv", "backend")
+    j = store.join_pairing(old["code"], "Manish", "frontend")
+    store.unpair(old["peer_id"])
+    live = store.create_pairing("Priya", "x")
+    clock.advance(10 * 86400)
+    assert store.purge_closed(30) == 0
+    clock.advance(25 * 86400)
+    fresh = store.create_pairing("Quinn", "y")
+    assert store.purge_closed(30) == 1
+    assert store.pairing_status(old["pairing_id"]) is None
+    assert store.peers_of(old["pairing_id"]) == []
+    assert store.db.execute(
+        "SELECT COUNT(*) AS n FROM pair_codes WHERE pairing_id = ?", (old["pairing_id"],)
+    ).fetchone()["n"] == 0
+    assert store.pairing_status(live["pairing_id"]) == "pending"
+    assert store.pairing_status(fresh["pairing_id"]) == "pending"
+    assert j["peer_id"]
+
+
+def test_purge_closed_uses_last_message_time(store, clock, update):
+    a = store.create_pairing("Dhruv", "backend")
+    store.join_pairing(a["code"], "Manish", "frontend")
+    clock.advance(40 * 86400)
+    update(a["peer_id"])
+    store.unpair(a["peer_id"])
+    assert store.purge_closed(30) == 0
+    clock.advance(31 * 86400)
+    assert store.purge_closed(30) == 1
+
+
+def test_indexes_created_for_new_and_legacy_dbs(tmp_path):
+    from hh_relay.db import open_db
+
+    path = str(tmp_path / "r.db")
+    conn = open_db(path)
+    names = {r["name"] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'index'")}
+    assert {"idx_peers_token_hash", "idx_peers_view_token_hash", "idx_messages_pairing_seq"} <= names
+    assert conn.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
+    assert conn.execute("PRAGMA busy_timeout").fetchone()[0] == 5000
+    conn.execute("DROP INDEX idx_peers_token_hash")
+    conn.commit()
+    conn.close()
+    again = open_db(path)
+    assert again.execute(
+        "SELECT 1 FROM sqlite_master WHERE name = 'idx_peers_token_hash'"
+    ).fetchone() is not None
+    again.close()

@@ -1,12 +1,14 @@
 import asyncio
+import hmac
 import json
+import math
 from contextlib import asynccontextmanager
 from typing import Literal
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, Field, ValidationError
 from sse_starlette.event import ServerSentEvent
 from sse_starlette.sse import EventSourceResponse
 
@@ -15,6 +17,7 @@ from hh_relay.guards import RateLimiter, find_secrets
 from hh_relay.schema import BROADCAST, Mode, Role, SendInput
 from hh_relay.store import Store, StoreError
 from hh_relay.stream import (
+    close_room,
     close_stream,
     event_for,
     is_online,
@@ -25,21 +28,25 @@ from hh_relay.stream import (
     open_stream,
     publish_room,
     subscribe_room,
+    sweep_events,
     unsubscribe_room,
 )
 
 MAX_TEXT_LENGTH = 32000
 MAX_WAIT_TIMEOUT = 600
+MAX_BODY_BYTES = 256 * 1024
+MAINTENANCE_INTERVAL = 300
+RETENTION_EVERY = 12
 
 
 class _PairingCreateBody(BaseModel):
-    name: str
+    name: str = Field(max_length=80)
     role: Role
 
 
 class _PairingJoinBody(BaseModel):
-    code: str
-    name: str
+    code: str = Field(max_length=64)
+    name: str = Field(max_length=80)
     role: Role
 
 
@@ -53,7 +60,66 @@ class _DeliveryBody(BaseModel):
 
 class _StatusBody(BaseModel):
     status: Literal["accepted", "rejected"]
-    reason: str | None = None
+    reason: str | None = Field(default=None, max_length=MAX_TEXT_LENGTH)
+
+
+class _TooLarge(Exception):
+    pass
+
+
+class _BodyLimit:
+    """Pure-ASGI request body cap: 413 once a body exceeds `limit` bytes."""
+
+    def __init__(self, app, limit: int):
+        self.app = app
+        self.limit = limit
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        declared = dict(scope["headers"]).get(b"content-length", b"")
+        if declared.isdigit() and int(declared) > self.limit:
+            await self._reject(send)
+            return
+        total = 0
+        started = False
+
+        async def limited_receive():
+            nonlocal total
+            message = await receive()
+            if message["type"] == "http.request":
+                total += len(message.get("body", b""))
+                if total > self.limit:
+                    raise _TooLarge
+            return message
+
+        async def tracking_send(message):
+            nonlocal started
+            if message["type"] == "http.response.start":
+                started = True
+            await send(message)
+
+        try:
+            await self.app(scope, limited_receive, tracking_send)
+        except _TooLarge:
+            if not started:
+                await self._reject(send)
+
+    async def _reject(self, send):
+        await JSONResponse(status_code=413, content={"error": "payload_too_large"})(
+            {"type": "http"}, None, send
+        )
+
+
+def _client_ip(request: Request) -> str:
+    fly = request.headers.get("x-fly-client-ip")
+    if fly:
+        return fly.strip()
+    forwarded = request.headers.get("x-forwarded-for")
+    if forwarded:
+        return forwarded.split(",")[0].strip()
+    return request.client.host if request.client else "unknown"
 
 
 def _peer_public(row) -> dict:
@@ -75,7 +141,30 @@ def _store_error_status(code: str) -> int:
     return 409
 
 
-def create_app(store: Store, rate_per_hour: int, admin_token: str | None = None) -> FastAPI:
+def create_app(
+    store: Store,
+    rate_per_hour: int,
+    admin_token: str | None = None,
+    pair_rate_per_hour: int = 30,
+    retention_days: float = 30,
+) -> FastAPI:
+    rate_limiter = RateLimiter(per_hour=rate_per_hour)
+    pair_limiter = RateLimiter(per_hour=pair_rate_per_hour)
+
+    def run_maintenance(run_retention: bool) -> None:
+        rate_limiter.sweep()
+        pair_limiter.sweep()
+        sweep_events()
+        if run_retention:
+            store.purge_closed(retention_days)
+
+    async def maintenance_loop() -> None:
+        tick = 0
+        while True:
+            run_maintenance(tick % RETENTION_EVERY == 0)
+            tick += 1
+            await asyncio.sleep(MAINTENANCE_INTERVAL)
+
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
         if store.db is None:
@@ -86,10 +175,18 @@ def create_app(store: Store, rate_per_hour: int, admin_token: str | None = None)
             # background portal thread (see tests/conftest.py's `client`
             # fixture docstring). Never opened eagerly at import/call time.
             store.db = open_db(":memory:")
-        yield
+        task = asyncio.create_task(maintenance_loop())
+        try:
+            yield
+        finally:
+            task.cancel()
 
     app = FastAPI(lifespan=lifespan)
-    rate_limiter = RateLimiter(per_hour=rate_per_hour)
+    app.add_middleware(_BodyLimit, limit=MAX_BODY_BYTES)
+
+    @app.get("/healthz")
+    async def healthz_route():
+        return {"ok": True}
 
     def _roster_event(pairing_id: str) -> dict:
         peers = store.peers_of(pairing_id)
@@ -158,7 +255,8 @@ def create_app(store: Store, rate_per_hour: int, admin_token: str | None = None)
         silently accepting an empty/missing expected value."""
         if not admin_token:
             raise HTTPException(status_code=503, detail={"error": "admin_disabled"})
-        if request.headers.get("x-admin-token") != admin_token:
+        supplied = request.headers.get("x-admin-token", "")
+        if not hmac.compare_digest(supplied.encode(), admin_token.encode()):
             raise HTTPException(status_code=401, detail={"error": "unauthorized"})
 
     async def auth(request: Request):
@@ -174,12 +272,21 @@ def create_app(store: Store, rate_per_hour: int, admin_token: str | None = None)
             raise HTTPException(status_code=401, detail={"error": "unauthorized"})
         return peer
 
+    def _limit_pairing_rate(request: Request) -> None:
+        ok, retry_after = pair_limiter.hit(_client_ip(request))
+        if not ok:
+            raise HTTPException(
+                status_code=429, detail={"error": "rate_limited", "retry_after": retry_after}
+            )
+
     @app.post("/v1/pairings", status_code=201)
-    async def create_pairing_route(body: _PairingCreateBody):
+    async def create_pairing_route(body: _PairingCreateBody, request: Request):
+        _limit_pairing_rate(request)
         return store.create_pairing(body.name, body.role)
 
     @app.post("/v1/pairings/join")
-    async def join_pairing_route(body: _PairingJoinBody):
+    async def join_pairing_route(body: _PairingJoinBody, request: Request):
+        _limit_pairing_rate(request)
         try:
             result = store.join_pairing(body.code, body.name, body.role)
         except StoreError as e:
@@ -293,7 +400,8 @@ def create_app(store: Store, rate_per_hour: int, admin_token: str | None = None)
             rate_limiter.refund(peer["id"])
             raise HTTPException(status_code=400, detail={"error": "schema_invalid"})
 
-        if store.peek_duplicate(peer["id"], send_input.client_msg_id) is not None:
+        is_duplicate = store.peek_duplicate(peer["id"], send_input.client_msg_id) is not None
+        if is_duplicate:
             # Idempotent retry of an already-landed send: don't charge it
             # against the budget again.
             rate_limiter.refund(peer["id"])
@@ -304,7 +412,8 @@ def create_app(store: Store, rate_per_hour: int, admin_token: str | None = None)
             rate_limiter.refund(peer["id"])
             raise HTTPException(status_code=_store_error_status(e.code), detail={"error": e.code})
 
-        _notify_recipients(peer["id"], message)
+        if not is_duplicate:
+            _notify_recipients(peer["id"], message)
         return message.model_dump()
 
     @app.get("/v1/messages")
@@ -315,7 +424,7 @@ def create_app(store: Store, rate_per_hour: int, admin_token: str | None = None)
 
     @app.get("/v1/messages/wait")
     async def wait_messages_route(after_seq: int = 0, timeout: float = 30, peer=Depends(auth)):
-        timeout = min(timeout, MAX_WAIT_TIMEOUT)
+        timeout = 0 if math.isnan(timeout) else max(0, min(timeout, MAX_WAIT_TIMEOUT))
         loop = asyncio.get_event_loop()
         deadline = loop.time() + timeout
         peer_id = peer["id"]
@@ -334,18 +443,34 @@ def create_app(store: Store, rate_per_hour: int, admin_token: str | None = None)
 
     @app.post("/v1/messages/{msg_id}/status", status_code=204)
     async def set_status_route(msg_id: str, body: _StatusBody, peer=Depends(auth)):
+        ok, retry_after = rate_limiter.hit(peer["id"])
+        if not ok:
+            raise HTTPException(
+                status_code=429, detail={"error": "rate_limited", "retry_after": retry_after}
+            )
+        if body.reason:
+            found = find_secrets(body.reason)
+            if found:
+                rate_limiter.refund(peer["id"])
+                raise HTTPException(
+                    status_code=422, detail={"error": "secret_detected", "patterns": found}
+                )
         try:
             result = store.set_status(peer["id"], msg_id, body.status, body.reason)
         except StoreError as e:
+            rate_limiter.refund(peer["id"])
             raise HTTPException(status_code=_store_error_status(e.code), detail={"error": e.code})
         if result is None:
+            rate_limiter.refund(peer["id"])
             raise HTTPException(status_code=404, detail={"error": "message_not_found"})
         if body.status == "rejected":
             _notify_recipients(peer["id"], result)
         return Response(status_code=204)
 
     @app.get("/v1/questions")
-    async def list_questions_route(feature_id: str | None = None, peer=Depends(auth)):
+    async def list_questions_route(
+        feature_id: str | None = Query(default=None, max_length=64), peer=Depends(auth)
+    ):
         return store.questions(peer["pairing_id"], feature_id)
 
     @app.delete("/v1/me/pairing", status_code=204)
@@ -354,22 +479,35 @@ def create_app(store: Store, rate_per_hour: int, admin_token: str | None = None)
         store.unpair(peer["id"])
         for other in others:
             notify_unpaired(other["id"])
+        notify_unpaired(peer["id"])
         _publish_roster(peer["pairing_id"])
+        if store.pairing_status(peer["pairing_id"]) == "closed":
+            close_room(peer["pairing_id"])
         return Response(status_code=204)
 
     @app.get("/v1/rooms/{pairing_id}/stream")
-    async def room_stream_route(pairing_id: str):
+    async def room_stream_route(
+        request: Request, pairing_id: str, view_token: str | None = Query(default=None, alias="as")
+    ):
         """Spectator SSE for the browser room page: roster + message metadata
-        (never bodies or tokens). Open to anyone who knows the pairing id."""
-        if not store.peers_of(pairing_id):
-            raise HTTPException(status_code=404, detail={"error": "room_not_found"})
+        (never bodies or tokens). Needs a view token of a member of this room,
+        in the `as` query (EventSource cannot set headers) or X-View-Token."""
+        token = request.headers.get("x-view-token") or view_token or ""
+        member = store.peer_by_view_token(token) if token else None
+        if member is None or member["pairing_id"] != pairing_id:
+            raise HTTPException(status_code=403, detail={"error": "bad_view_token"})
 
         async def room_generator():
             q = subscribe_room(pairing_id)
             try:
                 yield _roster_event(pairing_id)
                 while True:
-                    yield await q.get()
+                    event = await q.get()
+                    if q.dropped:
+                        return
+                    yield event
+                    if event["event"] == "closed":
+                        return
             finally:
                 unsubscribe_room(pairing_id, q)
 
@@ -475,21 +613,28 @@ def create_app(store: Store, rate_per_hour: int, admin_token: str | None = None)
 
     @app.delete("/v1/admin/pairings/{pairing_id}", status_code=204)
     async def admin_delete_pairing_route(pairing_id: str, _admin=Depends(require_admin)):
+        members = store.peers_of(pairing_id)
         deleted = store.admin_delete_pairing(pairing_id)
         if not deleted:
             raise HTTPException(status_code=404, detail={"error": "pairing_not_found"})
+        for member in members:
+            notify_unpaired(member["id"])
+        close_room(pairing_id)
         return Response(status_code=204)
 
     @app.delete("/v1/admin/peers/{peer_id}", status_code=204)
     async def admin_remove_peer_route(peer_id: str, _admin=Depends(require_admin)):
-        others = store.others_of(peer_id)
+        pairing_id = store.pairing_id_of_peer(peer_id)
+        members = store.peers_of(pairing_id) if pairing_id else []
         removed = store.admin_remove_peer(peer_id)
         if not removed:
             raise HTTPException(status_code=404, detail={"error": "peer_not_found"})
-        for other in others:
-            notify_unpaired(other["id"])
-        if others:
-            _publish_roster(others[0]["pairing_id"])
+        for member in members:
+            notify_unpaired(member["id"])
+        if store.pairing_status(pairing_id) is None:
+            close_room(pairing_id)
+        else:
+            _publish_roster(pairing_id)
         return Response(status_code=204)
 
     return app

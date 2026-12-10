@@ -4,6 +4,8 @@
 // Any error must exit 0 with no output -- never crash or exit nonzero.
 import { loadState, resolveHookSessionId } from '../../src/state.js';
 import type { Message } from '../../src/schema.js';
+import { sanitizeName } from '../../src/format.js';
+import { activeWaits } from '../../src/incoming.js';
 
 function readStdin(): Promise<string> {
   return new Promise((resolve) => {
@@ -19,7 +21,7 @@ function readStdin(): Promise<string> {
 
 function describeMessage(m: Message): string {
   const id = m.question_id ?? m.msg_id;
-  return `${m.type} ${id}`;
+  return `${sanitizeName(m.type)} ${sanitizeName(id)}`;
 }
 
 async function main(): Promise<void> {
@@ -37,10 +39,14 @@ async function main(): Promise<void> {
 
   const unread = Object.values(state.pending);
   const unreadDesc = unread.map(describeMessage).join(', ');
-  const openQuestionIds = state.waits.flatMap((w) => w.ids);
+  const answered = new Set(state.answeredQuestionIds ?? []);
+  const openQuestionIds = activeWaits(state.waits)
+    .flatMap((w) => w.ids)
+    .filter((id) => !answered.has(id))
+    .map(sanitizeName);
 
   const lines = [
-    `Handoff Hub: room with ${Object.values(state.peers).map((p) => p.name).join(', ')}, mode ${state.mode}.`,
+    `Handoff Hub: room with ${Object.values(state.peers).map((p) => sanitizeName(p.name)).join(', ')}, mode ${state.mode}.`,
     `${unread.length} unread${unread.length > 0 ? `: ${unreadDesc}` : ''}.`,
     `Open questions you asked: ${openQuestionIds.length > 0 ? openQuestionIds.join(', ') : 'none'}.`,
     'Call inbox() to read.',

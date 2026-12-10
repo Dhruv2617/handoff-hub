@@ -362,7 +362,7 @@ describe('buildTools', () => {
   test('wait_for stores the wait and tells Claude to end its turn', async () => {
     const result = await call('wait_for', { ids: ['D-Q1'], mode: 'all' });
     expect(result).toContain('End your turn now');
-    expect(state().waits).toEqual([{ ids: ['D-Q1'], mode: 'all' }]);
+    expect(state().waits).toEqual([{ ids: ['D-Q1'], mode: 'all', createdAt: expect.any(Number) }]);
   });
 
   test('unpair clears local state', async () => {

@@ -113,7 +113,17 @@
   var L = window.RoomLogic;
   var NS = 'http://www.w3.org/2000/svg';
   var pairingId = decodeURIComponent(location.pathname.split('/').filter(Boolean)[1] || '');
-  var viewToken = new URLSearchParams(location.search).get('as') || '';
+  var storeKey = 'hh_view_' + pairingId;
+  var viewToken = new URLSearchParams(location.search).get('as') || sessionStorage.getItem(storeKey) || '';
+  if (viewToken) {
+    sessionStorage.setItem(storeKey, viewToken);
+    history.replaceState(null, '', location.pathname);
+  }
+  var viewHeaders = function (extra) {
+    var h = Object.assign({}, extra || {});
+    if (viewToken) h['X-View-Token'] = viewToken;
+    return h;
+  };
   var el = function (id) { return document.getElementById(id); };
 
   var peers = [];          // [{id,name,role,...}] in this room
@@ -265,8 +275,8 @@
     var btn = el('send');
     btn.disabled = true; el('err').textContent = '';
     fetch('/api/room/' + encodeURIComponent(pairingId) + '/send', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ as: viewToken, to: el('to').value, text: text })
+      method: 'POST', headers: viewHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ to: el('to').value, text: text })
     }).then(function (r) { return r.json().then(function (b) { return { ok: r.ok, body: b }; }); })
       .then(function (res) {
         if (res.ok) { el('text').value = ''; refreshState(); }
@@ -278,18 +288,19 @@
 
   // ---------- data ----------
   function refreshState() {
-    return fetch('/api/state').then(function (r) { return r.json(); }).then(function (s) {
+    return fetch('/api/room/' + encodeURIComponent(pairingId) + '/state', { headers: viewHeaders() })
+      .then(function (r) { return r.json(); }).then(function (s) {
       if (!s || !s.peers) return;
-      var mine = s.peers.filter(function (p) { return p.pairing_id === pairingId; });
+      var mine = s.peers;
       if (mine.length && mine.length !== peers.length) { peers = mine; renderSeats(); }
-      messages = (s.messages || []).filter(function (m) { return m.pairing_id === pairingId; });
+      messages = s.messages || [];
       renderFeed();
       var top = messages.reduce(function (a, m) { return Math.max(a, m.seq); }, 0);
       if (!seenSeq) seenSeq = top; // do not replay history on first load
     }).catch(function () {});
   }
   function connect(relayUrl) {
-    var es = new EventSource(relayUrl.replace(/\/+$/, '') + '/v1/rooms/' + encodeURIComponent(pairingId) + '/stream');
+    var es = new EventSource(relayUrl.replace(/\/+$/, '') + '/v1/rooms/' + encodeURIComponent(pairingId) + '/stream?as=' + encodeURIComponent(viewToken));
     es.onopen = function () { el('conn').textContent = 'live'; el('conn').className = 'pill live'; };
     es.onerror = function () { el('conn').textContent = 'reconnecting…'; el('conn').className = 'pill'; };
     es.addEventListener('roster', function (e) {
@@ -298,6 +309,9 @@
       if (me) peers.forEach(function (p) { if (p.id === me.peer_id && p.mode) el('mode').value = p.mode; });
       (d.online || []).forEach(function (id) { online[id] = true; });
       renderSeats();
+    });
+    es.addEventListener('closed', function () {
+      es.close(); el('conn').textContent = 'room closed'; el('conn').className = 'pill';
     });
     es.addEventListener('message', function (e) {
       var m = JSON.parse(e.data);
@@ -309,8 +323,8 @@
     var sel = el('mode'), want = sel.value;
     el('err').textContent = '';
     fetch('/api/room/' + encodeURIComponent(pairingId) + '/mode', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ as: viewToken, mode: want })
+      method: 'POST', headers: viewHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ mode: want })
     }).then(function (r) {
       if (!r.ok) throw new Error('rejected');
     }).catch(function () {
@@ -320,7 +334,7 @@
   });
   function whoami() {
     if (!viewToken) return Promise.resolve();
-    return fetch('/api/room/' + encodeURIComponent(pairingId) + '/whoami?as=' + encodeURIComponent(viewToken))
+    return fetch('/api/room/' + encodeURIComponent(pairingId) + '/whoami', { headers: viewHeaders() })
       .then(function (r) { return r.ok ? r.json() : null; })
       .then(function (b) {
         if (!b) return;

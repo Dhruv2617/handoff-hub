@@ -8,7 +8,7 @@
 // otherwise sit there doing nothing. This wrapper is unconditional instead,
 // and is the actual esbuild entry point for plugin/dist/server.js -- not
 // src/server.ts directly.
-import { createServer } from '../src/server.js';
+import { createServer, installExitHandlers } from '../src/server.js';
 
 // createServer() itself runs synchronously (acquiring the lock, loading
 // session state, registering tools) before connect() ever touches the
@@ -17,7 +17,9 @@ import { createServer } from '../src/server.js';
 // "CONNECTION_CLOSED" with no diagnosis. Catch it here too, not just the
 // async connect() rejection below.
 try {
-  createServer()
+  const hub = createServer();
+  installExitHandlers(() => hub.stop());
+  hub
     .connect()
     .catch((err) => {
       console.error(err);
