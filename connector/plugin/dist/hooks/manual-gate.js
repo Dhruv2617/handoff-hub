@@ -36,8 +36,12 @@ function sessionsDir() {
   return import_node_path.default.join(homeDir(), "sessions");
 }
 function stateFile(cwd, sessionId) {
-  const key = sessionId ? `${cwd}\0${sessionId}` : cwd;
+  const key = sessionId ? `session\0${sessionId}` : cwd;
   const hash = (0, import_node_crypto.createHash)("sha256").update(key).digest("hex").slice(0, 16);
+  return import_node_path.default.join(sessionsDir(), `${hash}.json`);
+}
+function cwdSessionStateFile(cwd, sessionId) {
+  const hash = (0, import_node_crypto.createHash)("sha256").update(`${cwd}\0${sessionId}`).digest("hex").slice(0, 16);
   return import_node_path.default.join(sessionsDir(), `${hash}.json`);
 }
 var startCache = /* @__PURE__ */ new Map();
@@ -94,6 +98,13 @@ function loadState(cwd, sessionId) {
   }
   if (direct || !sessionId) {
     return direct;
+  }
+  const oldFile = cwdSessionStateFile(cwd, sessionId);
+  const old = readStateFile(oldFile);
+  if (old && !ownerChanged(old, sessionId)) {
+    saveState(cwd, old, sessionId);
+    safeUnlink(oldFile);
+    return old;
   }
   const legacy = readStateFile(legacyStateFile(cwd));
   if (!legacy) {

@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from 'vitest';
 import { mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { createHash } from 'node:crypto';
 import { fallbackSessionId, resolveHookSessionId, loadState, saveState, stateFile, acquireLock, homeDir, defaultRelayUrl, SessionState } from '../src/state.js';
 import { RelayClient } from '../src/relay-client.js';
 
@@ -200,5 +201,31 @@ describe('sessions without a host session id', () => {
     saveState(cwd, sampleState(), 'host-session-id');
     saveState(cwd, sampleState(), fallbackSessionId());
     expect(resolveHookSessionId(cwd, 'host-session-id')).toBe('host-session-id');
+  });
+});
+
+describe('state is keyed by session id, not by working directory', () => {
+  test('a hook running in a different folder finds the same session state', () => {
+    saveState('/repo/backend', sampleState(), 'sess-1');
+    expect(loadState('/repo/backend/northflank', 'sess-1')?.pairingId).toBe('pairing-1');
+    expect(stateFile('/repo/backend', 'sess-1')).toBe(stateFile('/elsewhere', 'sess-1'));
+  });
+
+  test('two sessions in one folder stay separate', () => {
+    expect(stateFile('/repo', 'a')).not.toBe(stateFile('/repo', 'b'));
+  });
+
+  test('without a session id the folder is still the key', () => {
+    expect(stateFile('/repo/a')).not.toBe(stateFile('/repo/b'));
+  });
+
+  test('a state file written under the old (cwd, session) key is migrated on load', () => {
+    const oldHash = createHash('sha256').update('/repo/backend\u0000sess-9').digest('hex').slice(0, 16);
+    const oldFile = path.join(homeDir(), 'sessions', `${oldHash}.json`);
+    mkdirSync(path.dirname(oldFile), { recursive: true });
+    writeFileSync(oldFile, JSON.stringify(sampleState()));
+    // The server (opened in the original folder) migrates it; after that any folder finds it.
+    expect(loadState('/repo/backend', 'sess-9')?.pairingId).toBe('pairing-1');
+    expect(loadState('/repo/backend/northflank', 'sess-9')?.pairingId).toBe('pairing-1');
   });
 });

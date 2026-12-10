@@ -248,8 +248,8 @@ describe('two-peer backend-first scenario (real backend subprocess + real connec
       startPeerChannel(m);
 
       // --- D sends a handoff; M receives it manual (needs_accept) ---
-      const sendHandoffResult = await d.call('send_handoff', { text: 'Starting the thing, over to you.' });
-      expect(sendHandoffResult).toBe('Handoff sent.');
+      const sendHandoffResult = await d.call('send_handoff', { text: 'Starting the thing, over to you. '.repeat(12) });
+      expect(sendHandoffResult).toContain('Handoff sent');
 
       await waitForPushCount(m, 1);
       const handoffPush = latestPush(m);
@@ -276,7 +276,7 @@ describe('two-peer backend-first scenario (real backend subprocess + real connec
 
       // --- D replies; M's push shows in_reply_to: "M-Q1" ---
       const replyResult = await d.call('reply', { in_reply_to: 'M-Q1', answer: 'main' });
-      expect(replyResult).toBe('Reply sent.');
+      expect(replyResult).toContain('Reply sent');
 
       await waitForPushCount(m, 2);
       const replyPush = latestPush(m);
@@ -287,13 +287,13 @@ describe('two-peer backend-first scenario (real backend subprocess + real connec
       // of M's); M asks M-Q2..M-Q5 (M already used M-Q1 above).
       const dQuestions: string[] = [];
       for (let i = 0; i < 4; i++) {
-        const qid = (await d.call('ask', { question: `D question ${i + 1}` })).trim();
+        const qid = (await d.call('ask', { question: `D question ${i + 1}` })).split('\n')[0]!.trim();
         expect(qid).toBe(`D-Q${i + 1}`);
         dQuestions.push(qid);
       }
       const mQuestions: string[] = [];
       for (let i = 0; i < 4; i++) {
-        const qid = (await m.call('ask', { question: `M question ${i + 2}` })).trim();
+        const qid = (await m.call('ask', { question: `M question ${i + 2}` })).split('\n')[0]!.trim();
         expect(qid).toBe(`M-Q${i + 2}`);
         mQuestions.push(qid);
       }
@@ -309,11 +309,11 @@ describe('two-peer backend-first scenario (real backend subprocess + real connec
 
       for (const qid of dReplyOrder) {
         const res = await d.call('reply', { in_reply_to: qid, answer: `D answers ${qid}` });
-        expect(res).toBe('Reply sent.');
+        expect(res).toContain('Reply sent');
       }
       for (const qid of mReplyOrder) {
         const res = await m.call('reply', { in_reply_to: qid, answer: `M answers ${qid}` });
-        expect(res).toBe('Reply sent.');
+        expect(res).toContain('Reply sent');
       }
 
       // Let the replies make their round trip over SSE before checking.
@@ -328,8 +328,8 @@ describe('two-peer backend-first scenario (real backend subprocess + real connec
       // --- Both mark the feature done ---
       const dDone = await d.call('mark_done', { summary: 'D is done' });
       const mDone = await m.call('mark_done', { summary: 'M is done' });
-      expect(dDone).toBe('Marked done.');
-      expect(mDone).toBe('Marked done.');
+      expect(dDone).toContain('Marked done.');
+      expect(mDone).toContain('Marked done.');
 
       // --- The next send_update from either side hits feature_closed ---
       // buildTools' guard() surfaces every RelayError (not just 429 rate

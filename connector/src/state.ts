@@ -98,17 +98,24 @@ function sessionsDir(): string {
 }
 
 /**
- * State is keyed by cwd alone, unless a sessionId is given (Claude Code
- * passes one as CLAUDE_CODE_SESSION_ID to the MCP server process, and as
- * `session_id` on every hook's stdin JSON): then it's keyed by (cwd,
- * sessionId) instead, so two Claude Code sessions in the literal same
- * directory each get their own state file, lock, and relay peer identity
- * instead of fighting over one. A host that doesn't supply a session id
- * falls back to the pre-existing cwd-only behaviour unchanged.
+ * With a session id (Claude Code passes one as CLAUDE_CODE_SESSION_ID to the
+ * MCP server process, and as `session_id` on every hook's stdin JSON) state is
+ * keyed by that id ALONE. The working directory is not part of the key: it can
+ * differ between the MCP server (the folder the session was opened in) and a
+ * hook (the folder the session has `cd`-ed into since), and a key that mixes
+ * it in made the Stop hook look in the wrong place, find no pairing, and never
+ * wake the session when a reply arrived. Without a session id it falls back to
+ * the cwd alone.
  */
 export function stateFile(cwd: string, sessionId?: string): string {
-  const key = sessionId ? `${cwd}\u0000${sessionId}` : cwd;
+  const key = sessionId ? `session\u0000${sessionId}` : cwd;
   const hash = createHash('sha256').update(key).digest('hex').slice(0, 16);
+  return path.join(sessionsDir(), `${hash}.json`);
+}
+
+/** Pre-0.3.4 key for a session: (cwd, sessionId). Only read to migrate old files. */
+function cwdSessionStateFile(cwd: string, sessionId: string): string {
+  const hash = createHash('sha256').update(`${cwd}\u0000${sessionId}`).digest('hex').slice(0, 16);
   return path.join(sessionsDir(), `${hash}.json`);
 }
 
@@ -241,6 +248,14 @@ export function loadState(cwd: string, sessionId?: string): SessionState | null 
   }
   if (direct || !sessionId) {
     return direct;
+  }
+  // Older versions keyed a session's state by (cwd, sessionId): move it over.
+  const oldFile = cwdSessionStateFile(cwd, sessionId);
+  const old = readStateFile(oldFile);
+  if (old && !ownerChanged(old, sessionId)) {
+    saveState(cwd, old, sessionId);
+    safeUnlink(oldFile);
+    return old;
   }
   // This session has no state of its own yet, but a session-agnostic
   // (pre-upgrade) state file might exist from before per-session scoping was
