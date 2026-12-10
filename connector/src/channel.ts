@@ -2,7 +2,7 @@ import type { RelayClient } from './relay-client.js';
 import type { Message } from './schema.js';
 import type { SessionState } from './state.js';
 import { formatPush, type FormattedPush } from './format.js';
-import { acknowledge, applyIncoming } from './incoming.js';
+import { absorbPart, acknowledge, applyIncoming } from './incoming.js';
 
 export type ChannelDeps = {
   client: RelayClient;
@@ -63,18 +63,26 @@ export function startChannel(deps: ChannelDeps): { stop(): void } {
       // keep local mode
     }
 
-    await acknowledge(deps.client, deps.getState(), msg);
+    // Long messages arrive as parts; show them to Claude as ONE message once complete.
+    const absorbed = absorbPart(deps.getState(), msg);
+    if (absorbed.messages.length === 0) {
+      update((s) => absorbPart(s, msg).state);
+      return;
+    }
+    for (const whole of absorbed.messages) {
+      await acknowledge(deps.client, deps.getState(), whole);
 
-    const before = deps.getState();
-    const partnerName = before.peers[msg.from_peer]?.name ?? 'a room member';
-    const { resumeIds } = applyIncoming(before, msg);
-    const formatted = formatPush(msg, { mode: before.mode, partnerName, resumeIds });
+      const before = deps.getState();
+      const partnerName = before.peers[whole.from_peer]?.name ?? 'a room member';
+      const { resumeIds } = applyIncoming(before, whole);
+      const formatted = formatPush(whole, { mode: before.mode, partnerName, resumeIds });
 
-    // Push before persisting lastSeenSeq/pending/waits: if push throws, the
-    // message must not be marked as seen/delivered, so redelivery can pick it up.
-    await deps.push(formatted);
+      // Push before persisting lastSeenSeq/pending/waits: if push throws, the
+      // message must not be marked as seen/delivered, so redelivery can pick it up.
+      await deps.push(formatted);
+    }
 
-    update((s) => applyIncoming(s, msg).state);
+    update((s) => absorbed.messages.reduce((st, whole) => applyIncoming(st, whole).state, absorbPart(s, msg).state));
   };
 
   // After any (re)connect, fetch what the stream may have missed (e.g. while

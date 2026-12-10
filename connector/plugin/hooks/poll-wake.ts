@@ -16,7 +16,7 @@ import path from 'node:path';
 import { loadState, saveState, acquireLock, homeDir, stateFile, resolveHookSessionId } from '../../src/state.js';
 import { RelayClient } from '../../src/relay-client.js';
 import { formatPush } from '../../src/format.js';
-import { acknowledge, applyIncoming } from '../../src/incoming.js';
+import { absorbPart, acknowledge, applyIncoming } from '../../src/incoming.js';
 
 function readStdin(): Promise<string> {
   return new Promise((resolve) => {
@@ -150,18 +150,34 @@ async function main(): Promise<void> {
       if (msg.seq <= current.lastSeenSeq) {
         continue;
       }
-      try {
-        await acknowledge(client, current, msg);
-      } catch (e) {
-        log(sessionId, `acknowledge failed for seq ${msg.seq}: ${e instanceof Error ? e.message : String(e)}`);
+      const absorbed = absorbPart(current, msg);
+      if (absorbed.messages.length === 0) {
+        saveState(cwd, absorbPart(loadState(cwd, sessionId) ?? current, msg).state, sessionId);
+        continue;
+      }
+      let failed = false;
+      for (const whole of absorbed.messages) {
+        try {
+          await acknowledge(client, current, whole);
+        } catch (e) {
+          log(sessionId, `acknowledge failed for seq ${whole.seq}: ${e instanceof Error ? e.message : String(e)}`);
+          failed = true;
+          break;
+        }
+        const partnerName = current.peers[whole.from_peer]?.name ?? 'a room member';
+        const { resumeIds } = applyIncoming(current, whole);
+        const formatted = formatPush(whole, { mode: current.mode, partnerName, resumeIds });
+        process.stderr.write(formatted.content + '\n');
+      }
+      if (failed) {
         break;
       }
-      const partnerName = current.peers[msg.from_peer]?.name ?? 'a room member';
-      const { resumeIds } = applyIncoming(current, msg);
-      const formatted = formatPush(msg, { mode: current.mode, partnerName, resumeIds });
-      process.stderr.write(formatted.content + '\n');
       const fresh = loadState(cwd, sessionId) ?? current;
-      saveState(cwd, applyIncoming(fresh, msg).state, sessionId);
+      saveState(
+        cwd,
+        absorbed.messages.reduce((st, whole) => applyIncoming(st, whole).state, absorbPart(fresh, msg).state),
+        sessionId
+      );
       delivered = msg.seq;
     }
 

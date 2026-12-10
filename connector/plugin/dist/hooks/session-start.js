@@ -170,6 +170,7 @@ var WAIT_TTL_MS = 24 * 60 * 60 * 1e3;
 function activeWaits(waits, now = Date.now()) {
   return waits.filter((w) => w.createdAt === void 0 || now - w.createdAt <= WAIT_TTL_MS);
 }
+var PARTIAL_TTL_MS = 30 * 60 * 1e3;
 
 // plugin/hooks/session-start.ts
 function readStdin() {

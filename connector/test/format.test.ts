@@ -135,11 +135,20 @@ describe('manual gate wording', () => {
 describe('show-the-work hint', () => {
   test('auto-mode handoff tells Claude to put the actual result in its reply, not just claim it', () => {
     const p = formatPush(msg({ type: 'handoff', text: 'draw a mango' }), { mode: 'auto', partnerName: 'Eager Otter' });
-    expect(p.content).toContain('your user must SEE the work');
+    expect(p.content).toContain('your user must SEE what is happening');
+    expect(p.content).toContain('Received a handoff from <name>');
+    expect(p.content).toContain('Sending the rose back');
     expect(p.content).toContain('Never make the result only in your thinking');
   });
-  test('updates carry no hint', () => {
+  test('updates carry no work hint but do tell Claude to show the content to its user', () => {
     const p = formatPush(msg({ type: 'update', text: 'fyi' }), { mode: 'auto', partnerName: 'Eager Otter' });
-    expect(p.content).not.toContain('must SEE the work');
+    expect(p.content).not.toContain('must SEE what is happening');
+    expect(p.content).toContain('show them its content in full');
+  });
+  test('replies and done messages tell Claude to show the content to its user', () => {
+    for (const type of ['reply', 'done'] as const) {
+      const p = formatPush(msg({ type, text: 'here is the rose', in_reply_to: 'Q1' }), { mode: 'manual', partnerName: 'Eager Otter' });
+      expect(p.content).toContain('show them its content in full');
+    }
   });
 });

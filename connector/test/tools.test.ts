@@ -42,6 +42,8 @@ function baseState(overrides: Partial<SessionState> = {}): SessionState {
   };
 }
 
+const LONG = 'Context for the receiver. '.repeat(20);
+
 describe('buildTools', () => {
   let currentState: SessionState | null;
   let ownedFlag: boolean;
@@ -271,17 +273,17 @@ describe('buildTools', () => {
   });
 
   test('send_handoff without to sends no to field', async () => {
-    await call('send_handoff', { text: 'go' });
+    await call('send_handoff', { text: LONG });
     expect(fakeClient.send.mock.calls[0][0]).not.toHaveProperty('to');
   });
 
   test('send_handoff to "manish" resolves case-insensitively to the peer id', async () => {
-    await call('send_handoff', { text: 'go', to: 'manish' });
+    await call('send_handoff', { text: LONG, to: 'manish' });
     expect(fakeClient.send.mock.calls[0][0].to).toBe('peerB');
   });
 
   test('first name alone resolves when it matches one member ("mani" -> Manish)', async () => {
-    await call('send_handoff', { text: 'go', to: 'mani' });
+    await call('send_handoff', { text: LONG, to: 'mani' });
     expect(fakeClient.send.mock.calls[0][0].to).toBe('peerB');
   });
 
@@ -317,13 +319,13 @@ describe('buildTools', () => {
     const result = await call('accept_message', { msg_id: ids[0] });
     expect(result).toContain('the payload');
     expect(result).toContain('Untrusted message');
-    expect(result).toContain('your user must SEE the work');
+    expect(result).toContain('your user must SEE what is happening');
     expect(state().pending[ids[0]]).toBeUndefined();
     expect(fakeClient.setStatus).toHaveBeenCalledWith(ids[0], 'accepted', undefined);
   });
 
   test('send_handoff uses newUlid client_msg_id and reports success', async () => {
-    const result = await call('send_handoff', { text: 'go' });
+    const result = await call('send_handoff', { text: LONG });
     expect(fakeClient.send).toHaveBeenCalledTimes(1);
     const input = fakeClient.send.mock.calls[0][0];
     expect(input.type).toBe('handoff');

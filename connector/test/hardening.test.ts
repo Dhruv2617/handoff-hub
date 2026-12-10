@@ -6,7 +6,8 @@ import { EventEmitter } from 'node:events';
 import { acquireLock, loadState, pruneSessions, saveState, stateFile, type SessionState } from '../src/state.js';
 import { installExitHandlers } from '../src/server.js';
 import { RelayClient } from '../src/relay-client.js';
-import { applyIncoming, registerWait, activeWaits, WAIT_TTL_MS } from '../src/incoming.js';
+import { splitText, partMarker } from '../src/chunk.js';
+import { absorbPart, applyIncoming, registerWait, activeWaits, WAIT_TTL_MS } from '../src/incoming.js';
 import { sanitizeName, formatPush, wrapUntrusted, UNTRUSTED_FOOTER } from '../src/format.js';
 import { argsEnableChannel } from '../src/channel-flag.js';
 import { startChannel } from '../src/channel.js';
@@ -467,9 +468,11 @@ describe('tools: interleaving, pairing guard, limits', () => {
     expect(h.client.createPairing).not.toHaveBeenCalled();
   });
 
-  test('text over 32000 chars is refused client-side on every send tool', async () => {
+  test('text over 32000 chars is sent in parts, nothing cut, on every send tool', async () => {
     const h = setup();
-    const big = 'x'.repeat(32001);
+    let seq = 0;
+    h.client.send.mockImplementation(async (input: any) => msg({ msg_id: `m${++seq}`, seq, type: input.type, text: input.text }));
+    const big = ('para ' + 'x'.repeat(95) + '\n\n').repeat(700); // ~70k chars
     for (const [n, a] of [
       ['send_handoff', { text: big }],
       ['ask', { question: big }],
@@ -477,9 +480,62 @@ describe('tools: interleaving, pairing guard, limits', () => {
       ['send_update', { text: big }],
       ['mark_done', { summary: big }],
     ] as const) {
-      expect(await h.call(n, a)).toContain('32000');
+      h.client.send.mockClear();
+      seq = 0;
+      const out = await h.call(n, a);
+      expect(out).not.toMatch(/limit|refus/i);
+      const sent = h.client.send.mock.calls.map((c: any[]) => c[0]);
+      expect(sent.length).toBeGreaterThan(1);
+      expect(sent.every((m: any) => m.text.length <= 32000)).toBe(true);
+      expect(sent.slice(1).every((m: any) => m.type === 'update')).toBe(true);
+      const joined = sent.map((m: any) => m.text.replace(/^\[hh-part \S+ \d+\/\d+\]\n/, '')).join('');
+      expect(joined).toBe(big);
     }
+  });
+
+  test('a failure midway reports how many parts were sent', async () => {
+    const { RelayError } = await import('../src/relay-client.js');
+    const h = setup();
+    let n = 0;
+    h.client.send.mockImplementation(async (input: any) => {
+      if (++n === 2) throw new RelayError(429, 'rate_limited', {});
+      return msg({ seq: n, text: input.text });
+    });
+    const out = await h.call('send_update', { text: 'y'.repeat(70000) });
+    expect(out).toContain('Only 1 of 3 parts were sent');
+  });
+
+  test('a very short handoff is refused once with guidance; the same text sent again goes through', async () => {
+    const h = setup();
+    h.client.send.mockImplementation(async (input: any) => msg({ text: input.text }));
+    const first = await h.call('send_handoff', { text: 'add an endpoint' });
+    expect(first).toContain('Not sent');
     expect(h.client.send).not.toHaveBeenCalled();
+    const second = await h.call('send_handoff', { text: 'add an endpoint' });
+    expect(second).toContain('Handoff sent');
+    expect(h.client.send).toHaveBeenCalledTimes(1);
+  });
+
+  test('every send tool tells Claude to write a visible line to its user', async () => {
+    const h = setup();
+    h.client.send.mockImplementation(async (input: any) => msg({ type: input.type, text: input.text, question_id: 'D-Q1' }));
+    const long = 'z'.repeat(400);
+    for (const [n, a] of [
+      ['send_handoff', { text: long }],
+      ['ask', { question: long }],
+      ['reply', { in_reply_to: 'Q', answer: long }],
+      ['send_update', { text: long }],
+      ['mark_done', { summary: long }],
+    ] as const) {
+      const out = await h.call(n, a);
+      expect(out).toContain('write one visible line in this chat for your user');
+    }
+  });
+
+  test('a detailed handoff is sent straight away', async () => {
+    const h = setup();
+    h.client.send.mockImplementation(async (input: any) => msg({ text: input.text }));
+    expect(await h.call('send_handoff', { text: 'x'.repeat(400) })).toContain('Handoff sent');
   });
 
   test('rate limit without retry_after does not print undefined', async () => {
@@ -529,3 +585,82 @@ describe('channel-flag strict matching', () => {
     expect(argsEnableChannel('claude --resume plugin:handoff-hub@m')).toBe(false);
   });
 });
+
+
+describe('long messages in parts', () => {
+  test('splitText loses nothing and respects the limit', () => {
+    const text = 'word '.repeat(20000) + '😀'.repeat(5000);
+    const parts = splitText(text, 1000);
+    expect(parts.every((p) => p.length <= 1000)).toBe(true);
+    expect(parts.join('')).toBe(text);
+  });
+
+  test('absorbPart joins parts into one message, keeping the first part type and ids', () => {
+    const g = 'G'.repeat(26);
+    let state = st();
+    const p1 = msg({ msg_id: 'a', seq: 5, type: 'question', question_id: 'Q9', text: partMarker(g, 1, 3) + 'one ' });
+    const p2 = msg({ msg_id: 'b', seq: 6, type: 'update', text: partMarker(g, 2, 3) + 'two ' });
+    const p3 = msg({ msg_id: 'c', seq: 7, type: 'update', text: partMarker(g, 3, 3) + 'three' });
+    let r = absorbPart(state, p1);
+    expect(r.messages).toHaveLength(0);
+    state = r.state;
+    r = absorbPart(state, p2);
+    expect(r.messages).toHaveLength(0);
+    state = r.state;
+    r = absorbPart(state, p3);
+    expect(r.messages).toHaveLength(1);
+    expect(r.messages[0]).toMatchObject({ msg_id: 'a', type: 'question', question_id: 'Q9', text: 'one two three', seq: 7 });
+    expect(r.state.partials).toBeUndefined();
+  });
+
+  test('a plain message passes through untouched', () => {
+    const m = msg({ text: 'hello' });
+    const r = absorbPart(st(), m);
+    expect(r.messages).toEqual([m]);
+  });
+
+  test('a group missing a part is delivered with an INCOMPLETE note after the timeout', () => {
+    const g = 'H'.repeat(26);
+    const t0 = 1_000_000;
+    const r1 = absorbPart(st(), msg({ msg_id: 'a', seq: 1, text: partMarker(g, 1, 3) + 'one ' }), t0);
+    const r2 = absorbPart(r1.state, msg({ msg_id: 'z', seq: 9, text: 'later' }), t0 + 31 * 60 * 1000);
+    expect(r2.messages).toHaveLength(2);
+    expect(r2.messages[0]!.text).toContain('one ');
+    expect(r2.messages[0]!.text).toContain('INCOMPLETE: parts 2, 3 of 3');
+    expect(r2.messages[1]!.text).toBe('later');
+  });
+
+  test('the channel pushes one message for a multi-part send', async () => {
+    const g = 'K'.repeat(26);
+    const parts = [
+      msg({ msg_id: 'a', seq: 1, type: 'handoff', text: partMarker(g, 1, 2) + 'alpha ' }),
+      msg({ msg_id: 'b', seq: 2, type: 'update', text: partMarker(g, 2, 2) + 'beta' }),
+    ];
+    let state = st();
+    let onMessage!: (m: Message) => Promise<void>;
+    const push = vi.fn().mockResolvedValue(undefined);
+    startChannel({
+      client: {
+        me: vi.fn().mockResolvedValue({ peers: [] }),
+        setStatus: vi.fn().mockResolvedValue(undefined),
+        stream: (_a: number, om: any) => {
+          onMessage = om;
+          return { close() {} };
+        },
+      } as any,
+      getState: () => state,
+      save: (s) => {
+        state = s;
+      },
+      push,
+    });
+    for (const p of parts) await onMessage(p);
+    expect(push).toHaveBeenCalledTimes(1);
+    const content = push.mock.calls[0]![0].content as string;
+    expect(content).toContain('alpha beta');
+    expect(content).not.toContain('hh-part');
+    expect(state.lastSeenSeq).toBe(2);
+    expect(state.partials).toBeUndefined();
+  });
+});
+

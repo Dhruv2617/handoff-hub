@@ -2,6 +2,7 @@ import { RelayError, type RelayClient } from './relay-client.js';
 import type { Message } from './schema.js';
 import { needsAcceptGate } from './format.js';
 import type { SessionState } from './state.js';
+import { parsePart } from './chunk.js';
 
 export const WAIT_TTL_MS = 24 * 60 * 60 * 1000;
 const MAX_ANSWERED = 200;
@@ -96,4 +97,69 @@ export async function acknowledge(client: Pick<RelayClient, 'setStatus'>, state:
       throw e;
     }
   }
+}
+
+const PARTIAL_TTL_MS = 30 * 60 * 1000;
+
+function join(p: NonNullable<SessionState['partials']>[string]): Message {
+  const base = p.first ?? p.last;
+  const missing: number[] = [];
+  const bodies: string[] = [];
+  for (let i = 1; i <= p.total; i++) {
+    const body = p.parts[i];
+    if (body === undefined) missing.push(i);
+    else bodies.push(body);
+  }
+  let text = bodies.join('');
+  if (missing.length > 0) {
+    text += `\n\n[INCOMPLETE: part${missing.length > 1 ? 's' : ''} ${missing.join(', ')} of ${p.total} did not arrive. Ask the sender to resend.]`;
+  }
+  return { ...base, text, seq: Math.max(base.seq, p.last.seq) };
+}
+
+/**
+ * Reassembles long messages that were sent in parts (see chunk.ts). A message
+ * that is not a part passes through unchanged. A part is stored; once all
+ * parts of a group are in, they come out as ONE message (type, ids and gating
+ * of the first part, text of all parts joined). Groups that stay incomplete
+ * for 30 minutes are delivered with an explicit [INCOMPLETE] note, never
+ * dropped. Pure: callers persist the returned state.
+ */
+export function absorbPart(
+  state: SessionState,
+  msg: Message,
+  now: number = Date.now()
+): { state: SessionState; messages: Message[] } {
+  const partials = { ...(state.partials ?? {}) };
+  const out: Message[] = [];
+
+  for (const [gid, p] of Object.entries(partials)) {
+    if (now - p.createdAt > PARTIAL_TTL_MS) {
+      out.push(join(p));
+      delete partials[gid];
+    }
+  }
+
+  const part = parsePart(msg.text);
+  if (!part) {
+    const next = Object.keys(partials).length > 0 ? { ...state, partials } : { ...state, partials: undefined };
+    return { state: next, messages: [...out, msg] };
+  }
+
+  const key = `${msg.from_peer}:${part.groupId}`;
+  const existing = partials[key] ?? { total: part.total, first: null, last: msg, parts: {}, createdAt: now };
+  const updated = {
+    ...existing,
+    first: part.index === 1 ? msg : existing.first,
+    parts: { ...existing.parts, [part.index]: part.body },
+    last: msg.seq >= existing.last.seq ? msg : existing.last,
+  };
+  if (Object.keys(updated.parts).length >= updated.total) {
+    delete partials[key];
+    out.push(join(updated));
+  } else {
+    partials[key] = updated;
+  }
+  const next = Object.keys(partials).length > 0 ? { ...state, partials } : { ...state, partials: undefined };
+  return { state: { ...next, lastSeenSeq: Math.max(state.lastSeenSeq, msg.seq) }, messages: out };
 }

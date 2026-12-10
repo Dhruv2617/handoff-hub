@@ -16,6 +16,15 @@ import os from 'node:os';
 import path from 'node:path';
 import type { Message, Mode } from './schema.js';
 
+export type PartialMessage = {
+  total: number;
+  first: Message | null;
+  // Most recent part seen; stands in for the first if that one never arrives.
+  last: Message;
+  parts: Record<number, string>;
+  createdAt: number;
+};
+
 export type SessionState = {
   relayUrl: string;
   peerId: string;
@@ -34,6 +43,8 @@ export type SessionState = {
   // Question ids already answered (or rejected), so a wait_for registered after
   // the reply arrived resolves at once.
   answeredQuestionIds?: string[];
+  // Parts of long messages received so far, keyed by group id (see chunk.ts).
+  partials?: Record<string, PartialMessage>;
   // Set when state is keyed by the `p<pid>` fallback: the Claude process and its
   // start time, so a reused pid is not mistaken for the original session.
   claudePid?: number;

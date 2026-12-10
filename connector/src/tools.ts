@@ -1,6 +1,7 @@
 import { z, type ZodTypeAny } from 'zod';
 import { RelayClient, RelayError } from './relay-client.js';
 import { newUlid } from './ids.js';
+import { partMarker, splitText } from './chunk.js';
 import { SHOW_WORK_HINT, UNTRUSTED_HEADER, UNTRUSTED_FOOTER, sanitizeName, wrapUntrusted } from './format.js';
 import { registerWait } from './incoming.js';
 import { Mode, Role, type Message, type SendInput } from './schema.js';
@@ -44,13 +45,8 @@ const NOT_OWNED =
   'Another handoff-hub process already owns this exact session. Restart this session and try again.';
 const ALREADY_PAIRED = 'Already paired in this session. Run /unpair first, then pair again.';
 const OVERDUE_MS = 30 * 60 * 1000;
-const MAX_TEXT_CHARS = 32000;
 
-function textLimitError(text: string): string | null {
-  return text.length > MAX_TEXT_CHARS
-    ? `Text is ${text.length} characters; the limit is ${MAX_TEXT_CHARS}. Shorten it or split it into several messages.`
-    : null;
-}
+class PartialSendError extends Error {}
 
 function rateLimitMessage(err: RelayError): string {
   const retryAfter =
@@ -131,6 +127,21 @@ type OpenQuestion = { question_id: string; askedAt: number };
 const SELF_CONTAINED =
   'The receiver is another AI session with none of your context, and the room already shows your name, so do not introduce yourself or name the room. Begin with one sentence stating the request or result (inbox views show only the start), then explain in full detail so the receiver knows exactly what to do: the background and goal, the repo, files and constraints involved, what you already tried or decided, the exact steps or output you want, and how to answer. Say what you need back: the information itself in full, or (for work like draw, run or edit that the receiver should do in its own session) only a short done-or-not status, or both.';
 
+function recipientLabel(state: SessionState, msg: Message): string {
+  if (!msg.to_peer || msg.to_peer === '*') return 'the room';
+  const known = state.peers[msg.to_peer]?.name;
+  return known ? sanitizeName(known) : 'your partner';
+}
+
+// Appended to every send tool's result so the sender's chat shows what happened.
+const sayWhatYouSent = (label: string, what: string): string =>
+  `\n\nNow write one visible line in this chat for your user (your thinking is hidden from them): ${what}`.replace('<who>', label);
+
+const HANDOFF_CHECKLIST =
+  ' A handoff must carry ALL the context, because the receiver cannot see your chat, repo or files unless you tell it. Write it in this order: (1) the request in one sentence; (2) the user\'s own words, quoted verbatim; (3) background and goal: why this is needed and what the user is building; (4) current state: what is already done, decided or ruled out, and what failed; (5) exact details: file paths, function and endpoint names, request and response shapes, field names and types, commands, error messages, branch names, sample data; (6) constraints and conventions to follow; (7) done looks like: the exact result wanted and how to report back. Paste code, schemas and logs in full inside fenced blocks instead of describing them. Never summarise away detail: there is no length limit, long text is sent in parts and joined on arrival.';
+
+const MIN_HANDOFF_CHARS = 300;
+
 const VISIBLE_FIRST =
   ' Reporting work a member asked you to do in your session? Its result must already be visible text in your chat (not only in your thinking) before you call this.';
 
@@ -145,6 +156,7 @@ export function randomName(): string {
 
 export function buildTools(deps: ToolDeps): Tool[] {
   const openQuestions = new Map<string, OpenQuestion>();
+  let thinHandoff: string | null = null;
 
   const mutate = (fn: (s: SessionState) => SessionState): SessionState | null => {
     if (deps.update) return deps.update(fn);
@@ -170,6 +182,9 @@ export function buildTools(deps: ToolDeps): Tool[] {
         if (e instanceof RelayError) {
           return relayErrorMessage(e);
         }
+        if (e instanceof PartialSendError) {
+          return e.message;
+        }
         throw e;
       }
     };
@@ -177,14 +192,32 @@ export function buildTools(deps: ToolDeps): Tool[] {
 
   type SendBody = Omit<SendInput, 'client_msg_id' | 'feature_id' | 'to'> & { feature_id?: string };
 
-  function send(s: SessionState, input: SendBody, to?: { to?: string }) {
-    const full: SendInput = {
-      feature_id: s.featureId,
-      client_msg_id: newUlid(),
-      ...input,
-      ...(to?.to ? { to: to.to } : {}),
-    } as SendInput;
-    return sendWithRetry(deps.client(), full);
+  // Text over the relay's per-message limit is never cut: it goes out as
+  // several messages (see chunk.ts) that the receiver joins back into one.
+  // Part 1 carries the real type, ids and flags; later parts are plain updates.
+  async function send(s: SessionState, input: SendBody, to?: { to?: string }): Promise<Message> {
+    const pieces = splitText(input.text);
+    const base = { feature_id: s.featureId, ...(to?.to ? { to: to.to } : {}) };
+    if (pieces.length === 1) {
+      return sendWithRetry(deps.client(), { ...base, client_msg_id: newUlid(), ...input } as SendInput);
+    }
+    const groupId = newUlid();
+    const total = pieces.length;
+    let first: Message | undefined;
+    for (let i = 0; i < total; i++) {
+      const text = partMarker(groupId, i + 1, total) + pieces[i];
+      const body = i === 0 ? { ...input, text } : { type: 'update' as const, text };
+      try {
+        const m = await sendWithRetry(deps.client(), { ...base, client_msg_id: newUlid(), ...body } as SendInput);
+        first ??= m;
+      } catch (e) {
+        const why = e instanceof RelayError ? relayErrorMessage(e) : e instanceof Error ? e.message : String(e);
+        throw new PartialSendError(
+          `Only ${i} of ${total} parts were sent; part ${i + 1} failed: ${why} The receiver will see an incomplete message. Tell the user, then resend the whole message later.`
+        );
+      }
+    }
+    return first!;
   }
 
   // Resolve `to` first; on a bad name return the error text and send nothing.
@@ -316,15 +349,25 @@ export function buildTools(deps: ToolDeps): Tool[] {
     },
     {
       name: 'send_handoff',
-      description: SELF_CONTAINED + ' Send a handoff to the room (omit "to") or to one member by name: the task, relevant files/decisions, and what done looks like.',
+      description: SELF_CONTAINED + ' Send a handoff to the room (omit "to") or to one member by name.' + HANDOFF_CHECKLIST,
       inputSchema: z.object({ text: z.string(), to: z.string().optional() }),
       handler: guard(true, async (s, args: { text: string; to?: string }) => {
         const state = s as SessionState;
-        const tooLong = textLimitError(args.text);
-        if (tooLong) return tooLong;
+        // A very short handoff nearly always lacks context. Refuse it once with
+        // guidance; sending the identical text again goes through.
+        if (args.text.trim().length < MIN_HANDOFF_CHARS && thinHandoff !== args.text) {
+          thinHandoff = args.text;
+          return (
+            `Not sent: this handoff is only ${args.text.trim().length} characters, which is almost never enough context for another session that cannot see your chat. ` +
+            'Rewrite it with: the request; the user\'s words verbatim; background and goal; current state (done, decided, failed); exact file paths, names, shapes, commands and errors; constraints; and what done looks like. ' +
+            'Then call send_handoff again. If it really is that simple, call send_handoff again with the same text to send it as is.'
+          );
+        }
+        thinHandoff = null;
         const r = await sendTo(state, args.to, { type: 'handoff', text: args.text });
         if ('error' in r) return r.error;
-        return 'Handoff sent.';
+        const who = recipientLabel(state, r.msg);
+        return `Handoff sent to ${who}.` + sayWhatYouSent(who, `what you asked ${who} to do, and that you will tell them when ${who} replies.`);
       }),
     },
     {
@@ -333,8 +376,6 @@ export function buildTools(deps: ToolDeps): Tool[] {
       inputSchema: z.object({ question: z.string(), wait: z.boolean().optional(), to: z.string().optional() }),
       handler: guard(true, async (s, args: { question: string; wait?: boolean; to?: string }) => {
         const state = s as SessionState;
-        const tooLong = textLimitError(args.question);
-        if (tooLong) return tooLong;
         const r = await sendTo(state, args.to, {
           type: 'question',
           text: args.question,
@@ -347,9 +388,11 @@ export function buildTools(deps: ToolDeps): Tool[] {
         }
         if (args.wait) {
           mutate((cur) => registerWait(cur, msg.question_id ? [msg.question_id] : [], 'all').state);
-          return `${msg.question_id}\n\nEnd your turn now. The reply will wake this session.`;
+          const who = recipientLabel(state, msg);
+          return `${msg.question_id}\n\nQuestion sent to ${who}.` + sayWhatYouSent(who, `what you asked ${who} and that you are waiting for the answer. Write that line first. End your turn now. The reply will wake this session.`);
         }
-        return msg.question_id ?? '';
+        const who = recipientLabel(state, msg);
+        return `${msg.question_id ?? ''}\n\nQuestion sent to ${who}.` + sayWhatYouSent(who, `what you asked ${who}.`);
       }),
     },
     {
@@ -358,15 +401,14 @@ export function buildTools(deps: ToolDeps): Tool[] {
       inputSchema: z.object({ in_reply_to: z.string(), answer: z.string(), supersedes: z.string().optional() }),
       handler: guard(true, async (s, args: { in_reply_to: string; answer: string; supersedes?: string }) => {
         const state = s as SessionState;
-        const tooLong = textLimitError(args.answer);
-        if (tooLong) return tooLong;
-        await send(state, {
+        const sent = await send(state, {
           type: 'reply',
           text: args.answer,
           in_reply_to: args.in_reply_to,
           supersedes: args.supersedes,
         });
-        return 'Reply sent.';
+        const who = recipientLabel(state, sent);
+        return `Reply sent to ${who}.` + sayWhatYouSent(who, `what you sent back to ${who}, and that the question is answered.`);
       }),
     },
     {
@@ -375,11 +417,10 @@ export function buildTools(deps: ToolDeps): Tool[] {
       inputSchema: z.object({ text: z.string(), to: z.string().optional() }),
       handler: guard(true, async (s, args: { text: string; to?: string }) => {
         const state = s as SessionState;
-        const tooLong = textLimitError(args.text);
-        if (tooLong) return tooLong;
         const r = await sendTo(state, args.to, { type: 'update', text: args.text });
         if ('error' in r) return r.error;
-        return 'Update sent.';
+        const who = recipientLabel(state, r.msg);
+        return `Update sent to ${who}.` + sayWhatYouSent(who, `what progress you reported to ${who}.`);
       }),
     },
     {
@@ -388,11 +429,10 @@ export function buildTools(deps: ToolDeps): Tool[] {
       inputSchema: z.object({ summary: z.string(), to: z.string().optional() }),
       handler: guard(true, async (s, args: { summary: string; to?: string }) => {
         const state = s as SessionState;
-        const tooLong = textLimitError(args.summary);
-        if (tooLong) return tooLong;
         const r = await sendTo(state, args.to, { type: 'done', text: args.summary });
         if ('error' in r) return r.error;
-        return 'Marked done.';
+        const who = recipientLabel(state, r.msg);
+        return 'Marked done.' + sayWhatYouSent(who, `that you marked the work done and told ${who}.`);
       }),
     },
     {

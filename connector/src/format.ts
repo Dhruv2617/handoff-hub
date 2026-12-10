@@ -43,14 +43,16 @@ export type FormattedPush = {
 // Without this, a receiver asked to "draw a mango in your session" sometimes
 // said "I drew it, see above" without ever printing the drawing.
 export const SHOW_WORK_HINT =
-  'IMPORTANT: your user must SEE the work in this session. If this asks you to do or make something here ' +
-  '(draw, write, run, check, change):\n' +
-  '1. Show it as visible reply text in this chat: a drawing in full inside a fenced code block, a command with its ' +
-  'output, a change with what changed. Your thinking is hidden from your user, so work done only in thinking does ' +
-  'not count. Never make the result only in your thinking.\n' +
-  '2. Only after that visible text is written, send back what the sender asked for: a short done-or-not status, ' +
-  'the result itself, or both.\n' +
-  '3. Never say done, drawn or "see above" unless the result is visible above in this chat.';
+  'IMPORTANT: your user must SEE what is happening in this session; your thinking is hidden from them. ' +
+  'Write each of these as visible reply text in this chat, in order:\n' +
+  '1. First, one line saying what arrived and what you will do, for example: "Received a handoff from <name>: <what it asks, in a few words>. Doing it now."\n' +
+  '2. If it asks you to do or make something here (draw, write, run, check, change), do it in this chat and show the result in full: a drawing in a fenced code block, a command with its output, a change with what changed. Never make the result only in your thinking.\n' +
+  '3. Then one line saying what you are sending back and to whom, for example: "Sending the rose back to <name> as they asked." Only after that, call the send tool (reply, send_update or mark_done) with what the sender asked for: a short done-or-not status, the result itself, or both.\n' +
+  '4. Never say done, drawn or "see above" unless the result is visible above in this chat.';
+
+export const SHOW_RESULT_HINT =
+  'Tell your user in this chat, as visible text: one line saying who sent this and what it is, for example "<name> replied:" or "<name> sent an update:", ' +
+  'then show them its content in full (not only in your thinking), then continue your task.';
 
 export function needsAcceptGate(type: Message['type']): boolean {
   return type === 'handoff' || type === 'question';
@@ -69,6 +71,9 @@ export function formatPush(msg: Message, ctx: PushContext): FormattedPush {
     }
     if (msg.type === 'question' && msg.question_id) {
       content += `\n\nAnswer this with the reply tool (in_reply_to: "${msg.question_id}"), giving full context in your answer.`;
+    }
+    if (msg.type === 'reply' || msg.type === 'update' || msg.type === 'done') {
+      content += '\n\n' + SHOW_RESULT_HINT;
     }
   } else {
     const questionPart = msg.question_id ? ` (question ${sanitizeName(msg.question_id)})` : '';

@@ -46,6 +46,9 @@ export const INSTRUCTIONS =
   'say so. When you receive a message, do what it asks in that same spirit: return information in full; do work in ' +
   'your own session as visible reply text (never only in your thinking, which your user cannot see), then send only ' +
   'the short status unless the sender asked for the result too. ' +
+  'TRANSPARENCY: your user cannot see your thinking or the other session, so keep them informed in THIS chat as visible text: ' +
+  'after you send anything, say in one line what you sent and to whom and that you will report back; when a message arrives, say in one line what arrived and what you will do; ' +
+  'do the work visibly; before sending a result back, say in one line what you are sending and to whom; when a result arrives, show it to your user in full. ' +
   'Answer a question with the reply tool using its question id.';
 
 export type HandoffHubServer = {

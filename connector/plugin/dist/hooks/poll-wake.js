@@ -473,7 +473,8 @@ var UNTRUSTED_FOOTER = "[End of untrusted message.]";
 function wrapUntrusted(name, text) {
   return UNTRUSTED_HEADER(name) + "\n\n" + text.split(UNTRUSTED_FOOTER).join("[end marker removed]") + "\n" + UNTRUSTED_FOOTER;
 }
-var SHOW_WORK_HINT = 'IMPORTANT: your user must SEE the work in this session. If this asks you to do or make something here (draw, write, run, check, change):\n1. Show it as visible reply text in this chat: a drawing in full inside a fenced code block, a command with its output, a change with what changed. Your thinking is hidden from your user, so work done only in thinking does not count. Never make the result only in your thinking.\n2. Only after that visible text is written, send back what the sender asked for: a short done-or-not status, the result itself, or both.\n3. Never say done, drawn or "see above" unless the result is visible above in this chat.';
+var SHOW_WORK_HINT = 'IMPORTANT: your user must SEE what is happening in this session; your thinking is hidden from them. Write each of these as visible reply text in this chat, in order:\n1. First, one line saying what arrived and what you will do, for example: "Received a handoff from <name>: <what it asks, in a few words>. Doing it now."\n2. If it asks you to do or make something here (draw, write, run, check, change), do it in this chat and show the result in full: a drawing in a fenced code block, a command with its output, a change with what changed. Never make the result only in your thinking.\n3. Then one line saying what you are sending back and to whom, for example: "Sending the rose back to <name> as they asked." Only after that, call the send tool (reply, send_update or mark_done) with what the sender asked for: a short done-or-not status, the result itself, or both.\n4. Never say done, drawn or "see above" unless the result is visible above in this chat.';
+var SHOW_RESULT_HINT = 'Tell your user in this chat, as visible text: one line saying who sent this and what it is, for example "<name> replied:" or "<name> sent an update:", then show them its content in full (not only in your thinking), then continue your task.';
 function needsAcceptGate(type) {
   return type === "handoff" || type === "question";
 }
@@ -491,6 +492,9 @@ function formatPush(msg, ctx) {
       content += `
 
 Answer this with the reply tool (in_reply_to: "${msg.question_id}"), giving full context in your answer.`;
+    }
+    if (msg.type === "reply" || msg.type === "update" || msg.type === "done") {
+      content += "\n\n" + SHOW_RESULT_HINT;
     }
   } else {
     const questionPart = msg.question_id ? ` (question ${sanitizeName(msg.question_id)})` : "";
@@ -517,6 +521,17 @@ Answer this with the reply tool (in_reply_to: "${msg.question_id}"), giving full
     meta.resume = "true";
   }
   return { content, meta };
+}
+
+// src/chunk.ts
+var MARKER_RE = /^\[hh-part ([A-Za-z0-9]{10,40}) (\d{1,4})\/(\d{1,4})\]\n/;
+function parsePart(text) {
+  const m = MARKER_RE.exec(text);
+  if (!m) return null;
+  const index = Number(m[2]);
+  const total = Number(m[3]);
+  if (index < 1 || total < 2 || index > total) return null;
+  return { groupId: m[1], index, total, body: text.slice(m[0].length) };
 }
 
 // src/incoming.ts
@@ -573,6 +588,55 @@ async function acknowledge(client, state, msg) {
       throw e;
     }
   }
+}
+var PARTIAL_TTL_MS = 30 * 60 * 1e3;
+function join(p) {
+  const base = p.first ?? p.last;
+  const missing = [];
+  const bodies = [];
+  for (let i = 1; i <= p.total; i++) {
+    const body = p.parts[i];
+    if (body === void 0) missing.push(i);
+    else bodies.push(body);
+  }
+  let text = bodies.join("");
+  if (missing.length > 0) {
+    text += `
+
+[INCOMPLETE: part${missing.length > 1 ? "s" : ""} ${missing.join(", ")} of ${p.total} did not arrive. Ask the sender to resend.]`;
+  }
+  return { ...base, text, seq: Math.max(base.seq, p.last.seq) };
+}
+function absorbPart(state, msg, now = Date.now()) {
+  const partials = { ...state.partials ?? {} };
+  const out = [];
+  for (const [gid, p] of Object.entries(partials)) {
+    if (now - p.createdAt > PARTIAL_TTL_MS) {
+      out.push(join(p));
+      delete partials[gid];
+    }
+  }
+  const part = parsePart(msg.text);
+  if (!part) {
+    const next2 = Object.keys(partials).length > 0 ? { ...state, partials } : { ...state, partials: void 0 };
+    return { state: next2, messages: [...out, msg] };
+  }
+  const key = `${msg.from_peer}:${part.groupId}`;
+  const existing = partials[key] ?? { total: part.total, first: null, last: msg, parts: {}, createdAt: now };
+  const updated = {
+    ...existing,
+    first: part.index === 1 ? msg : existing.first,
+    parts: { ...existing.parts, [part.index]: part.body },
+    last: msg.seq >= existing.last.seq ? msg : existing.last
+  };
+  if (Object.keys(updated.parts).length >= updated.total) {
+    delete partials[key];
+    out.push(join(updated));
+  } else {
+    partials[key] = updated;
+  }
+  const next = Object.keys(partials).length > 0 ? { ...state, partials } : { ...state, partials: void 0 };
+  return { state: { ...next, lastSeenSeq: Math.max(state.lastSeenSeq, msg.seq) }, messages: out };
 }
 
 // plugin/hooks/poll-wake.ts
@@ -670,18 +734,34 @@ async function main() {
       if (msg.seq <= current.lastSeenSeq) {
         continue;
       }
-      try {
-        await acknowledge(client, current, msg);
-      } catch (e) {
-        log(sessionId, `acknowledge failed for seq ${msg.seq}: ${e instanceof Error ? e.message : String(e)}`);
+      const absorbed = absorbPart(current, msg);
+      if (absorbed.messages.length === 0) {
+        saveState(cwd, absorbPart(loadState(cwd, sessionId) ?? current, msg).state, sessionId);
+        continue;
+      }
+      let failed = false;
+      for (const whole of absorbed.messages) {
+        try {
+          await acknowledge(client, current, whole);
+        } catch (e) {
+          log(sessionId, `acknowledge failed for seq ${whole.seq}: ${e instanceof Error ? e.message : String(e)}`);
+          failed = true;
+          break;
+        }
+        const partnerName = current.peers[whole.from_peer]?.name ?? "a room member";
+        const { resumeIds } = applyIncoming(current, whole);
+        const formatted = formatPush(whole, { mode: current.mode, partnerName, resumeIds });
+        process.stderr.write(formatted.content + "\n");
+      }
+      if (failed) {
         break;
       }
-      const partnerName = current.peers[msg.from_peer]?.name ?? "a room member";
-      const { resumeIds } = applyIncoming(current, msg);
-      const formatted = formatPush(msg, { mode: current.mode, partnerName, resumeIds });
-      process.stderr.write(formatted.content + "\n");
       const fresh = loadState(cwd, sessionId) ?? current;
-      saveState(cwd, applyIncoming(fresh, msg).state, sessionId);
+      saveState(
+        cwd,
+        absorbed.messages.reduce((st, whole) => applyIncoming(st, whole).state, absorbPart(fresh, msg).state),
+        sessionId
+      );
       delivered = msg.seq;
     }
     if (delivered > 0) {
