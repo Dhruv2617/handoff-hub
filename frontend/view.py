@@ -10,16 +10,14 @@ attaching HH_ADMIN_TOKEN itself (read from this process's environment --
 the same container as the relay, via backend/entrypoint.sh, so the same
 Fly secret reaches both).
 
-The global dump (/api/state) and the admin proxy require the operator
-credential, which is HH_ADMIN_TOKEN itself sent as HTTP Basic (password) or
-Bearer; with HH_ADMIN_TOKEN unset those routes refuse. A room page is
+The global dump (/api/state) and the admin proxy are open by the operator's
+choice: no login. The admin proxy refuses only when HH_ADMIN_TOKEN is unset
+(there is then nothing to forward with). A room page is
 authorised by that room's view token (X-View-Token header, or the legacy
 ?as= query) and only ever sees its own room.
 """
 
-import base64
 import hashlib
-import hmac
 import json
 import os
 import re
@@ -46,26 +44,6 @@ STATIC_FILES = {"/room-logic.js": ("room-logic.js", "application/javascript")}
 SEND_TYPES = ("update", "handoff", "question")
 MAX_BODY = 65536
 ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
-
-
-def operator_status(authorization: str, admin_token: str | None) -> int:
-    """200 when `authorization` (Basic password or Bearer) is the operator
-    credential, 401 when it is not, 503 when no credential is configured."""
-    if not admin_token:
-        return 503
-    scheme, _, value = (authorization or "").partition(" ")
-    scheme = scheme.lower()
-    candidate = ""
-    if scheme == "bearer":
-        candidate = value.strip()
-    elif scheme == "basic":
-        try:
-            candidate = base64.b64decode(value.strip()).decode().partition(":")[2]
-        except (ValueError, UnicodeDecodeError):
-            candidate = ""
-    if candidate and hmac.compare_digest(candidate.encode(), admin_token.encode()):
-        return 200
-    return 401
 
 
 def parse_content_length(raw: str | None) -> int | None:
@@ -256,14 +234,6 @@ class Handler(BaseHTTPRequestHandler):
             return header
         return (urllib.parse.parse_qs(query).get("as") or [""])[0]
 
-    def _require_operator(self) -> bool:
-        status = operator_status(self.headers.get("Authorization", ""), ADMIN_TOKEN)
-        if status == 200:
-            return True
-        error = "admin_disabled" if status == 503 else "unauthorized"
-        self._json_response(status, {"error": error})
-        return False
-
     def _with_conn(self, fn) -> tuple[int, dict]:
         conn = sqlite3.connect(f"file:{DB_PATH}?mode=ro", uri=True)
         try:
@@ -276,8 +246,6 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         path_only, _, query = self.path.partition("?")
         if path_only == "/api/state":
-            if not self._require_operator():
-                return
             try:
                 self._json_response(200, fetch_state())
             except sqlite3.OperationalError as exc:
@@ -358,7 +326,8 @@ class Handler(BaseHTTPRequestHandler):
         # /api/admin/peers/<id>    -> relay DELETE /v1/admin/peers/<id>
         parts = self.path.split("?", 1)[0].strip("/").split("/")
         if len(parts) == 4 and parts[:2] == ["api", "admin"] and parts[2] in ("pairings", "peers"):
-            if not self._require_operator():
+            if not ADMIN_TOKEN:
+                self._json_response(503, {"error": "admin_disabled"})
                 return
             if not ID_RE.match(parts[3]):
                 self._json_response(400, {"error": "bad_id"})

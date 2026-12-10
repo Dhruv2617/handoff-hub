@@ -407,6 +407,7 @@ describe('tools: interleaving, pairing guard, limits', () => {
       setToken: vi.fn(),
       createPairing: vi.fn(),
       questions: vi.fn(),
+      list: vi.fn().mockResolvedValue([]),
     };
     const tools = buildTools({
       client: () => client as any,
@@ -536,6 +537,61 @@ describe('tools: interleaving, pairing guard, limits', () => {
     const h = setup();
     h.client.send.mockImplementation(async (input: any) => msg({ text: input.text }));
     expect(await h.call('send_handoff', { text: 'x'.repeat(400) })).toContain('Handoff sent');
+  });
+
+  test('inbox delivers a message that arrived but was never shown, then marks it seen', async () => {
+    const h = setup();
+    h.set({ ...h.get(), mode: 'auto', lastSeenSeq: 5, peers: { peerB: { name: 'Gentle Fox', role: 'member' } } });
+    h.client.setStatus.mockResolvedValue(undefined);
+    h.client.list.mockResolvedValue([
+      msg({ msg_id: 'old', seq: 5, type: 'question', question_id: 'G-Q1', text: 'which branch?', status: 'accepted' }),
+      msg({ msg_id: 'new', seq: 7, type: 'handoff', text: 'make the lens page read ?kpi=<id>' }),
+    ]);
+    const out = await h.call('inbox', {});
+    expect(out).toContain('had arrived but were never shown');
+    expect(out).toContain('make the lens page read ?kpi=<id>');
+    expect(out).toContain('seq 7 handoff: from Gentle Fox, shown in this session');
+    expect(out).toContain('seq 5 question G-Q1: from Gentle Fox, shown in this session');
+    expect(h.get().lastSeenSeq).toBe(7);
+    // A second call shows nothing new.
+    expect(await h.call('inbox', {})).not.toContain('never shown');
+  });
+
+  test('inbox in manual mode queues an unseen handoff for accept instead of revealing it', async () => {
+    const h = setup();
+    h.set({ ...h.get(), mode: 'manual', lastSeenSeq: 0, peers: { peerB: { name: 'Gentle Fox', role: 'member' } } });
+    h.client.list.mockResolvedValue([msg({ msg_id: 'h1', seq: 1, type: 'handoff', text: 'secret plan details' })]);
+    const out = await h.call('inbox', {});
+    expect(out).toContain('Waiting for your accept (call accept_message with the id):');
+    expect(out).toContain('- h1: handoff from Gentle Fox');
+    expect(out).toContain('seq 1 handoff: from Gentle Fox, waiting for your accept');
+    expect(h.get().pending.h1).toBeDefined();
+  });
+
+  test('inbox labels your own sent messages with recipient and relay status', async () => {
+    const h = setup();
+    h.set({ ...h.get(), lastSeenSeq: 3, peers: { peerB: { name: 'Gentle Fox', role: 'member' } } });
+    h.client.list.mockResolvedValue([
+      msg({ msg_id: 's', seq: 3, from_peer: 'peerA', to_peer: 'peerB', type: 'reply', in_reply_to: 'G-Q1', text: 'main', status: 'accepted' }),
+    ]);
+    const out = await h.call('inbox', {});
+    expect(out).toContain('seq 3 reply to G-Q1: sent by you to Gentle Fox, accepted. "main"');
+  });
+
+  test('inbox joins an unseen multi-part message into one', async () => {
+    const h = setup();
+    h.set({ ...h.get(), mode: 'auto', lastSeenSeq: 0 });
+    h.client.setStatus.mockResolvedValue(undefined);
+    const g = 'P'.repeat(26);
+    h.client.list.mockResolvedValue([
+      msg({ msg_id: 'p1', seq: 1, type: 'handoff', text: partMarker(g, 1, 2) + 'first half ' }),
+      msg({ msg_id: 'p2', seq: 2, type: 'update', text: partMarker(g, 2, 2) + 'second half' }),
+    ]);
+    const out = await h.call('inbox', {});
+    expect(out).toContain('first half second half');
+    expect(out).toContain('1 message(s) had arrived');
+    expect(out).toContain('(part 2/2)');
+    expect(h.get().lastSeenSeq).toBe(2);
   });
 
   test('rate limit without retry_after does not print undefined', async () => {

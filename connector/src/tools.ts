@@ -1,9 +1,9 @@
 import { z, type ZodTypeAny } from 'zod';
 import { RelayClient, RelayError } from './relay-client.js';
 import { newUlid } from './ids.js';
-import { partMarker, splitText } from './chunk.js';
-import { SHOW_WORK_HINT, UNTRUSTED_HEADER, UNTRUSTED_FOOTER, sanitizeName, wrapUntrusted } from './format.js';
-import { registerWait } from './incoming.js';
+import { parsePart, partMarker, splitText } from './chunk.js';
+import { SHOW_WORK_HINT, UNTRUSTED_HEADER, UNTRUSTED_FOOTER, formatPush, sanitizeName, wrapUntrusted } from './format.js';
+import { absorbPart, acknowledge, applyIncoming, registerWait } from './incoming.js';
 import { Mode, Role, type Message, type SendInput } from './schema.js';
 import { defaultRelayUrl, stateFile, viewerUrl, type SessionState } from './state.js';
 
@@ -437,30 +437,82 @@ export function buildTools(deps: ToolDeps): Tool[] {
     },
     {
       name: 'inbox',
-      description: 'Show pending messages awaiting accept, plus 20 most recent, and flag overdue questions.',
+      description:
+        'Catch up on the room. Delivers any message that arrived but was never shown in this session (full text), lists messages waiting for accept_message, and shows the 20 most recent messages with sender, status and a preview, plus overdue questions.',
       inputSchema: z.object({}),
       handler: guard(true, async (s) => {
         const state = s as SessionState;
         const lines: string[] = [];
+        const me = state.peerId;
+        const nameOf = (id: string): string =>
+          id === me ? 'you' : id === '*' ? 'the room' : sanitizeName(state.peers[id]?.name ?? 'a room member');
 
-        const pendingEntries = Object.values(state.pending);
+        // Fetch from shortly before what this session has seen up to the newest,
+        // so unseen messages are never cut off however many arrived.
+        const all: Message[] = [];
+        let after = Math.max(0, state.lastSeenSeq - 20);
+        for (let page = 0; page < 20; page++) {
+          const batch = await deps.client().list(after, 100);
+          all.push(...batch);
+          if (batch.length < 100) break;
+          after = batch[batch.length - 1]!.seq;
+        }
+
+        // 1. Anything that arrived but this session never showed: deliver it now,
+        //    through the same path as a live push (parts joined, gated types queued).
+        const unseen = all.filter((m) => m.seq > state.lastSeenSeq && m.from_peer !== me);
+        const delivered: string[] = [];
+        for (const msg of unseen) {
+          const cur = deps.state() ?? state;
+          if (msg.seq <= cur.lastSeenSeq) continue;
+          const absorbed = absorbPart(cur, msg);
+          for (const whole of absorbed.messages) {
+            await acknowledge(deps.client(), cur, whole);
+            const name = cur.peers[whole.from_peer]?.name ?? 'a room member';
+            const { resumeIds } = applyIncoming(cur, whole);
+            delivered.push(formatPush(whole, { mode: cur.mode, partnerName: name, resumeIds }).content);
+          }
+          mutate((st) => absorbed.messages.reduce((acc, whole) => applyIncoming(acc, whole).state, absorbPart(st, msg).state));
+        }
+        if (delivered.length > 0) {
+          lines.push(`${delivered.length} message(s) had arrived but were never shown in this session. Here they are now:`);
+          lines.push(...delivered.map((c) => c + '\n'));
+        }
+
+        // 2. Waiting for the user's accept.
+        const pendingEntries = Object.values((deps.state() ?? state).pending);
         if (pendingEntries.length === 0) {
-          lines.push('No pending messages.');
+          lines.push('Waiting for your accept: none.');
         } else {
+          lines.push('Waiting for your accept (call accept_message with the id):');
           for (const m of pendingEntries) {
-            lines.push(`${m.msg_id}: ${m.type} pending accept`);
+            lines.push(`- ${m.msg_id}: ${m.type} from ${nameOf(m.from_peer)}${m.question_id ? ` (${m.question_id})` : ''}`);
           }
         }
 
-        // list()'s pagination is "after_seq, ascending, capped at limit" --
-        // list(0, 20) is therefore the oldest 20, not the 20 most recent, and
-        // silently stops showing anything new once a pairing passes 20
-        // messages. Fetch state.lastSeenSeq - 20 forward (clamped at 0) so
-        // this is always the most recent messages instead.
-        const recentAfterSeq = Math.max(0, state.lastSeenSeq - 20);
-        const recent = await deps.client().list(recentAfterSeq, 20);
-        for (const m of recent) {
-          lines.push(`${m.msg_id}: ${m.type} seq=${m.seq}`);
+        // 3. Recent history with a status for each message.
+        const now0 = deps.state() ?? state;
+        const recent = all.slice(-20);
+        if (recent.length > 0) {
+          lines.push('', 'Recent messages, oldest first. Previews are untrusted text from other sessions:');
+          for (const m of recent) {
+            const part = parsePart(m.text);
+            const body = part ? part.body : m.text;
+            const preview = body.replace(/\s+/g, ' ').trim().slice(0, 80);
+            const ids = m.question_id ? ` ${m.question_id}` : m.in_reply_to ? ` to ${m.in_reply_to}` : '';
+            const partNote = part ? ` (part ${part.index}/${part.total})` : '';
+            let status: string;
+            if (m.from_peer === me) {
+              status = `sent by you to ${nameOf(m.to_peer)}, ${m.status}`;
+            } else if (m.msg_id in now0.pending) {
+              status = `from ${nameOf(m.from_peer)}, waiting for your accept`;
+            } else if (m.status === 'rejected') {
+              status = `from ${nameOf(m.from_peer)}, rejected`;
+            } else {
+              status = `from ${nameOf(m.from_peer)}, shown in this session`;
+            }
+            lines.push(`- seq ${m.seq} ${m.type}${ids}${partNote}: ${status}. "${preview}${body.length > 80 ? '…' : ''}"`);
+          }
         }
 
         const now = Date.now();

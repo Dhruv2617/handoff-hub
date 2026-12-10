@@ -166,18 +166,6 @@ def test_mode_proxy_forwards_admin_put_for_the_page_owner(view, conn, two_rooms,
     assert seen["body"] == {"mode": "auto"}
 
 
-def test_operator_status(view):
-    import base64
-
-    assert view.operator_status("Bearer s3cret", None) == 503
-    assert view.operator_status("", "s3cret") == 401
-    assert view.operator_status("Bearer wrong", "s3cret") == 401
-    assert view.operator_status("Bearer s3cret", "s3cret") == 200
-    basic = base64.b64encode(b"admin:s3cret").decode()
-    assert view.operator_status("Basic " + basic, "s3cret") == 200
-    assert view.operator_status("Basic !!!", "s3cret") == 401
-
-
 def test_parse_content_length(view):
     assert view.parse_content_length(None) == 0
     assert view.parse_content_length("12") == 12
