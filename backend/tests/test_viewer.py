@@ -233,3 +233,60 @@ def test_online_needs_a_recent_listen_stamp(view, conn, two_rooms):
 
 def test_handler_has_socket_timeout(view):
     assert view.Handler.timeout == 15
+
+
+def _serve(view):
+    import threading
+    from http.server import ThreadingHTTPServer
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), view.Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server, f"http://127.0.0.1:{server.server_address[1]}"
+
+
+def _get(url):
+    import urllib.error
+    import urllib.request
+
+    try:
+        with urllib.request.urlopen(url, timeout=5) as r:
+            return r.status, dict(r.headers), r.read()
+    except urllib.error.HTTPError as e:
+        return e.code, dict(e.headers), b""
+
+
+def test_serves_the_react_build_and_its_assets(view, tmp_path, monkeypatch):
+    dist = tmp_path / "dist"
+    (dist / "assets").mkdir(parents=True)
+    (dist / "index.html").write_text("<!doctype html><div id=root></div>")
+    (dist / "assets" / "index-abc123.js").write_text("console.log(1)")
+    (tmp_path / "secret.txt").write_text("nope")
+    monkeypatch.setattr(view, "WEB_DIST", dist)
+    server, base = _serve(view)
+    try:
+        for path in ("/", "/room/01ABC"):
+            status, headers, body = _get(base + path)
+            assert status == 200 and b"id=root" in body
+            assert headers["Cache-Control"] == "no-store"
+        status, headers, body = _get(base + "/assets/index-abc123.js")
+        assert status == 200 and body == b"console.log(1)"
+        assert headers["Content-Type"] == "application/javascript"
+        assert "immutable" in headers["Cache-Control"]
+        # The next response must not inherit the asset's cache header.
+        assert _get(base + "/")[1]["Cache-Control"] == "no-store"
+        for bad in ("/assets/../secret.txt", "/assets/..%2fsecret.txt", "/assets/missing.js", "/assets/x.txt"):
+            assert _get(base + bad)[0] == 404
+    finally:
+        server.shutdown()
+
+
+def test_falls_back_to_plain_pages_without_a_build(view, tmp_path, monkeypatch):
+    monkeypatch.setattr(view, "WEB_DIST", tmp_path / "none")
+    server, base = _serve(view)
+    try:
+        status, _, body = _get(base + "/")
+        assert status == 200 and body == view.INDEX_HTML.read_bytes()
+        status, _, body = _get(base + "/room/01ABC")
+        assert status == 200 and body == view.ROOM_HTML.read_bytes()
+    finally:
+        server.shutdown()

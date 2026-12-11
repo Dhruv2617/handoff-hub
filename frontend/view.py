@@ -42,6 +42,24 @@ HERE = Path(__file__).resolve().parent
 INDEX_HTML = HERE / "index.html"
 ROOM_HTML = HERE / "room.html"
 STATIC_FILES = {"/room-logic.js": ("room-logic.js", "application/javascript")}
+# The React app (frontend/web), built by `npm run build`. When it is present it
+# replaces index.html/room.html; without a build the plain pages above serve.
+WEB_DIST = HERE / "web" / "dist"
+ASSET_RE = re.compile(r"^/assets/([A-Za-z0-9_.-]{1,128})$")
+ASSET_TYPES = {
+    ".js": "application/javascript",
+    ".css": "text/css",
+    ".woff2": "font/woff2",
+    ".woff": "font/woff",
+    ".svg": "image/svg+xml",
+    ".png": "image/png",
+}
+
+
+def web_build() -> Path | None:
+    """The built React app's index.html, or None when there is no build."""
+    index = WEB_DIST / "index.html"
+    return index if index.is_file() else None
 SEND_TYPES = ("update", "handoff", "question")
 MAX_BODY = 65536
 ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
@@ -249,9 +267,13 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         pass
 
+    # Set per response; hashed build assets can be cached for good.
+    cache_control = "no-store"
+
     def end_headers(self):
         self.send_header("Referrer-Policy", "no-referrer")
-        self.send_header("Cache-Control", "no-store")
+        self.send_header("Cache-Control", self.cache_control)
+        self.cache_control = "no-store"
         super().end_headers()
 
     def _view_token(self, query: str = "") -> str:
@@ -282,8 +304,16 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         if path_only in ("/", "/index.html"):
-            self._file_response(INDEX_HTML, "text/html")
+            self._file_response(web_build() or INDEX_HTML, "text/html")
             return
+        asset = ASSET_RE.match(path_only)
+        if asset and ".." not in asset.group(1):
+            ctype = ASSET_TYPES.get(Path(asset.group(1)).suffix)
+            target = WEB_DIST / "assets" / asset.group(1)
+            if ctype and target.is_file():
+                self.cache_control = "public, max-age=31536000, immutable"
+                self._file_response(target, ctype)
+                return
         if path_only == "/api/config":
             self._json_response(200, {"relay_url": PUBLIC_RELAY_URL})
             return
@@ -298,7 +328,7 @@ class Handler(BaseHTTPRequestHandler):
             self._json_response(status, body)
             return
         if len(parts) == 2 and parts[0] == "room":
-            self._file_response(ROOM_HTML, "text/html")
+            self._file_response(web_build() or ROOM_HTML, "text/html")
             return
         if path_only in STATIC_FILES:
             name, ctype = STATIC_FILES[path_only]

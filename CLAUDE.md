@@ -8,7 +8,7 @@ Handoff Hub lets Claude Code sessions (different repos, accounts, machines) exch
 
 - `backend/` — Python relay server (FastAPI + SQLite, SSE for push). Package `hh_relay`.
 - `connector/` — TypeScript Claude Code plugin: MCP server + hooks. `connector/src/schema.ts` (zod) mirrors `backend/src/hh_relay/schema.py`. Change a wire type in one → change the other.
-- `frontend/` — standalone room viewer (`view.py`, `index.html`, `room.html`, `room-logic.js`), served next to the relay.
+- `frontend/` — room viewer served next to the relay. `view.py` serves the JSON API and the React app in `frontend/web/` (Vite + React 19 + Tailwind v4 + Motion, built to `frontend/web/dist/`, not committed; the Dockerfile builds it in a Node stage). Without a build it falls back to the plain `index.html`/`room.html`/`room-logic.js` pages.
 - `e2e/` — vitest suite that boots a real relay and two connectors (`e2e/test/two-peers.test.ts`).
 
 ## Commands
@@ -17,7 +17,8 @@ Handoff Hub lets Claude Code sessions (different repos, accounts, machines) exch
 make install            # uv sync (backend) + npm install (connector)
 make test               # backend pytest + connector vitest (not e2e, not frontend)
 make dev                # relay + connector together (logs in ./logs)
-make ui                 # python3 frontend/view.py
+make ui                 # build frontend/web, then python3 frontend/view.py
+make web-dev            # vite dev server on :5173, proxies /api to make ui
 
 # backend (cd backend)
 uv run handoff-hub-relay                 # PORT=8787, HH_DB_PATH=./relay.db
@@ -32,8 +33,9 @@ npm run build:plugin                     # esbuild bundle -> plugin/dist/
 # e2e (cd e2e)
 npm test
 
-# viewer logic
-node --test frontend/room-logic.test.mjs
+# viewer
+node --test frontend/room-logic.test.mjs   # plain pages
+cd frontend/web && npm test && npm run build # React app (vitest, tsc, vite)
 ```
 
 Backend env vars (`PORT`, `HH_DB_PATH`, `HH_RATE_PER_HOUR`, `HH_ADMIN_TOKEN`, `HH_RELAY_URL`, `HH_PUBLIC_RELAY_URL`, `HH_VIEW_PORT`) are documented in `backend/README.md`. The plugin defaults to the shared relay `https://handoff-hub-relay.fly.dev`; override with `HANDOFF_HUB_RELAY_URL`.

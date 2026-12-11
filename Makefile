@@ -1,4 +1,4 @@
-.PHONY: install install-backend install-connector dev backend connector test clean
+.PHONY: install install-backend install-connector dev backend connector test clean ui web web-dev
 
 install: install-backend install-connector
 
@@ -14,8 +14,16 @@ backend:
 connector:
 	./scripts/run-connector.sh
 
-ui:
+ui: web
 	python3 frontend/view.py
+
+# Build the room viewer's React app into frontend/web/dist (view.py serves it).
+web:
+	cd frontend/web && npm install && npm run build
+
+# Live-reload the React app on :5173; it proxies /api to a running `make ui`.
+web-dev:
+	cd frontend/web && npm run dev
 
 # Runs relay (backend) and the MCP connector together.
 # Ctrl-C kills both.

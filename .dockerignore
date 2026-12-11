@@ -1,0 +1,14 @@
+# Build context is the repo root (fly deploy --dockerfile backend/Dockerfile).
+.git
+**/node_modules
+**/dist
+**/.venv
+**/__pycache__
+**/.pytest_cache
+**/.vitest
+**/relay.db
+**/relay.db-*
+logs
+connector
+e2e
+docs

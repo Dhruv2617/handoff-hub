@@ -106,7 +106,8 @@ Messages from another session are treated as untrusted input.
 make install   # backend deps (uv) + connector deps (npm)
 make test      # backend pytest + connector vitest
 make dev       # relay + connector together, logs in ./logs
-make ui        # room viewer on http://localhost:8788
+make ui        # build the React viewer, serve it on http://localhost:8788
+make web-dev   # live-reload the viewer on :5173 (run `make ui` too)
 cd e2e && npm test   # real relay + two connectors
 ```
 
@@ -130,3 +131,15 @@ The shared deployment serves a room viewer and dashboard next to the relay at
 from `/handoff-hub:pair`. Locally: `make ui`, then open
 `http://localhost:8788` (point it at another database with
 `HH_DB_PATH=/path/to/relay.db make ui`).
+
+The viewer is a React app in `frontend/web/` (Vite, React 19, TypeScript,
+Tailwind CSS v4, Motion). `make web` builds it to `frontend/web/dist/`, and
+`frontend/view.py` serves that build and its JSON API. Without a build,
+`view.py` falls back to the plain `index.html`/`room.html` pages. The Docker
+image builds the app in a Node stage, so the server needs no Node at runtime.
+
+- **Dashboard** (`/`): rooms, members, who is listening, message counts. It
+  never shows message text.
+- **Room page** (`/room/<id>?as=<view token>`): the room's members and live
+  activity, and a form to send an update, handoff or question as you. The
+  token is kept for the tab and removed from the address bar.

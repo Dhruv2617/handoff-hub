@@ -1,3 +1,12 @@
+# The room viewer's React app (frontend/web), built to static files that
+# frontend/view.py serves. Node is only needed here, not at runtime.
+FROM node:22-slim AS web
+WORKDIR /web
+COPY frontend/web/package.json frontend/web/package-lock.json ./
+RUN npm ci --no-audit --no-fund
+COPY frontend/web ./
+RUN npm run build
+
 FROM python:3.13-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
@@ -17,7 +26,8 @@ WORKDIR /app
 COPY backend/pyproject.toml backend/uv.lock ./
 COPY backend/src ./src
 COPY backend/entrypoint.sh ./
-COPY frontend /app/frontend
+COPY frontend/view.py frontend/index.html frontend/room.html frontend/room-logic.js /app/frontend/
+COPY --from=web /web/dist /app/frontend/web/dist
 
 RUN uv sync --frozen --no-dev \
     && useradd --system --create-home --uid 10001 app \
