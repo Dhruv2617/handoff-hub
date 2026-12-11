@@ -188,12 +188,22 @@ class Store:
             if row is None:
                 return
             pairing_id = row["pairing_id"]
+            self._withdraw_questions(peer_id)
             self.db.execute("DELETE FROM peers WHERE id = ?", (peer_id,))
             remaining = self.db.execute(
                 "SELECT COUNT(*) AS n FROM peers WHERE pairing_id = ?", (pairing_id,)
             ).fetchone()["n"]
             if remaining < 2:
                 self.db.execute("UPDATE pairings SET status = 'closed' WHERE id = ?", (pairing_id,))
+
+    def _withdraw_questions(self, peer_id: str) -> None:
+        """A member who leaves can no longer receive answers: mark their open
+        questions withdrawn so a reply is refused with a clear asker_left
+        instead of being stored for nobody."""
+        self.db.execute(
+            "UPDATE questions SET status = 'withdrawn' WHERE asked_by = ? AND status = 'open'",
+            (peer_id,),
+        )
 
     def admin_delete_pairing(self, pairing_id: str) -> bool:
         """Permanently delete a pairing and everything under it (messages,
@@ -216,14 +226,16 @@ class Store:
     def admin_remove_peer(self, peer_id: str) -> bool:
         """Remove one peer from its pairing ('exclude a member'): that
         peer's token stops authenticating immediately. If no peers remain
-        in the pairing afterward, delete the whole pairing too; otherwise
-        demote it back to 'pending' so a new partner can join with a fresh
-        code. Returns False if the peer didn't exist."""
+        in the pairing afterward, delete the whole pairing too; with one
+        left the room closes, exactly as when a member unpairs (pair codes
+        never expire, so reopening it would let the old code in forever).
+        Returns False if the peer didn't exist."""
         with self.db:
             row = self.db.execute("SELECT pairing_id FROM peers WHERE id = ?", (peer_id,)).fetchone()
             if row is None:
                 return False
             pairing_id = row["pairing_id"]
+            self._withdraw_questions(peer_id)
             self.db.execute("DELETE FROM peers WHERE id = ?", (peer_id,))
             remaining = self.db.execute(
                 "SELECT COUNT(*) AS n FROM peers WHERE pairing_id = ?", (pairing_id,)
@@ -232,7 +244,7 @@ class Store:
             self.admin_delete_pairing(pairing_id)
         elif remaining == 1:
             with self.db:
-                self.db.execute("UPDATE pairings SET status = 'pending' WHERE id = ?", (pairing_id,))
+                self.db.execute("UPDATE pairings SET status = 'closed' WHERE id = ?", (pairing_id,))
         return True
 
     def pairing_id_of_peer(self, peer_id: str) -> str | None:
@@ -244,15 +256,15 @@ class Store:
         return row["status"] if row is not None else None
 
     def purge_closed(self, retention_days: float) -> int:
-        """Delete closed rooms (with everything under them) whose last activity
-        is older than retention_days, plus pair codes orphaned by a deleted
+        """Delete closed rooms, and rooms nobody ever joined (pending), with
+        everything under them, whose last activity is older than retention_days, plus pair codes orphaned by a deleted
         room. Returns the number of rooms deleted."""
         cutoff = self.now() - retention_days * 86400
         stale = []
         for row in self.db.execute(
             "SELECT p.id AS id, p.created_at AS created_at,"
             " (SELECT MAX(created_at) FROM messages m WHERE m.pairing_id = p.id) AS last_msg"
-            " FROM pairings p WHERE p.status = 'closed'"
+            " FROM pairings p WHERE p.status IN ('closed', 'pending')"
         ).fetchall():
             last = row["created_at"]
             if row["last_msg"]:
@@ -307,7 +319,18 @@ class Store:
                 " WHERE me.id = ?",
                 (from_peer,),
             ).fetchone()
-            if me is None or me["pairing_status"] != "active":
+            if me is None:
+                raise StoreError("not_paired")
+            # An idempotent retry returns the stored message before any other
+            # check: if the room changed since (a recipient left), the first
+            # attempt still landed and must not be reported as failed.
+            existing = self.db.execute(
+                "SELECT * FROM messages WHERE from_peer = ? AND client_msg_id = ?",
+                (from_peer, input.client_msg_id),
+            ).fetchone()
+            if existing is not None:
+                return _row_to_message(existing)
+            if me["pairing_status"] != "active":
                 raise StoreError("not_paired")
             pairing_id = me["pairing_id"]
             roster = [
@@ -324,36 +347,37 @@ class Store:
             else:
                 raise StoreError("unknown_recipient")
 
-            existing = self.db.execute(
-                "SELECT * FROM messages WHERE from_peer = ? AND client_msg_id = ?",
-                (from_peer, input.client_msg_id),
-            ).fetchone()
-            if existing is not None:
-                return _row_to_message(existing)
-
-            feat_row = self.db.execute(
-                "SELECT done_by FROM features WHERE pairing_id = ? AND feature_id = ?",
-                (pairing_id, input.feature_id),
-            ).fetchone()
-            done_by: list[str] = json.loads(feat_row["done_by"]) if feat_row is not None else []
-            if CLOSED_MARK in done_by or (len(roster) >= 2 and set(roster) <= set(done_by)):
-                raise StoreError("feature_closed")
 
             msg_id = new_ulid()
             question_id_value: str | None = None
             answered_question_id: str | None = None
+            # A reply belongs to its question's feature, whatever feature the
+            # replier is on now (theirs may be closed while the question is not).
+            feature_id = input.feature_id
 
             if input.type == "reply":
                 qrow = self.db.execute(
-                    "SELECT q.* FROM questions q JOIN messages qm ON qm.msg_id = q.msg_id"
+                    "SELECT q.*, qm.to_peer AS q_to FROM questions q JOIN messages qm ON qm.msg_id = q.msg_id"
                     " WHERE q.pairing_id = ? AND q.question_id = ? AND q.asked_by != ?"
                     " AND qm.to_peer IN (?, ?)",
                     (pairing_id, input.in_reply_to, from_peer, BROADCAST, from_peer),
                 ).fetchone()
                 if qrow is not None:
+                    if qrow["status"] == "withdrawn" or qrow["asked_by"] not in roster:
+                        raise StoreError("asker_left")
                     to_peer = qrow["asked_by"]
+                    feature_id = qrow["feature_id"]
                     if qrow["status"] == "answered" and input.supersedes is None:
-                        raise StoreError("already_answered")
+                        # A question to the whole room of 3+ can get one answer
+                        # per member; only a second answer from the same member
+                        # needs supersedes.
+                        mine = self.db.execute(
+                            "SELECT 1 FROM messages WHERE pairing_id = ? AND type = 'reply'"
+                            " AND from_peer = ? AND in_reply_to = ?",
+                            (pairing_id, from_peer, qrow["question_id"]),
+                        ).fetchone()
+                        if qrow["q_to"] != BROADCAST or len(roster) <= 2 or mine is not None:
+                            raise StoreError("already_answered")
                     answered_question_id = qrow["question_id"]
                 else:
                     ref = self.db.execute(
@@ -364,6 +388,14 @@ class Store:
                             raise StoreError("reply_to_done")
                         raise StoreError("unknown_question")
                     raise StoreError("unknown_question")
+
+            feat_row = self.db.execute(
+                "SELECT done_by FROM features WHERE pairing_id = ? AND feature_id = ?",
+                (pairing_id, feature_id),
+            ).fetchone()
+            done_by: list[str] = json.loads(feat_row["done_by"]) if feat_row is not None else []
+            if CLOSED_MARK in done_by or (len(roster) >= 2 and set(roster) <= set(done_by)):
+                raise StoreError("feature_closed")
 
             if input.type == "question":
                 count_row = self.db.execute(
@@ -382,7 +414,7 @@ class Store:
                 (
                     msg_id,
                     pairing_id,
-                    input.feature_id,
+                    feature_id,
                     from_peer,
                     to_peer,
                     seq,
@@ -401,7 +433,7 @@ class Store:
                 self.db.execute(
                     "INSERT INTO questions (pairing_id, question_id, feature_id, asked_by, msg_id, status, answer_msg_id)"
                     " VALUES (?, ?, ?, ?, ?, 'open', NULL)",
-                    (pairing_id, question_id_value, input.feature_id, from_peer, msg_id),
+                    (pairing_id, question_id_value, feature_id, from_peer, msg_id),
                 )
 
             if answered_question_id is not None:
@@ -421,18 +453,30 @@ class Store:
                 if feat_row is None:
                     self.db.execute(
                         "INSERT INTO features (pairing_id, feature_id, done_by) VALUES (?, ?, ?)",
-                        (pairing_id, input.feature_id, json.dumps(done_by)),
+                        (pairing_id, feature_id, json.dumps(done_by)),
                     )
                 else:
                     self.db.execute(
                         "UPDATE features SET done_by = ? WHERE pairing_id = ? AND feature_id = ?",
-                        (json.dumps(done_by), pairing_id, input.feature_id),
+                        (json.dumps(done_by), pairing_id, feature_id),
                     )
 
             row = self.db.execute("SELECT * FROM messages WHERE msg_id = ?", (msg_id,)).fetchone()
             return _row_to_message(row)
 
-    def list_for(self, peer_id: str, after_seq: int, limit: int = 100) -> list[Message]:
+    def list_for(
+        self, peer_id: str, after_seq: int, limit: int = 100, include_own: bool = False
+    ) -> list[Message]:
+        """Messages addressed to peer_id (directly or to the room). With
+        include_own, also the ones peer_id sent, so an inbox can show them."""
+        if include_own:
+            rows = self.db.execute(
+                "SELECT * FROM messages WHERE (to_peer IN (?, ?) OR from_peer = ?) AND seq > ?"
+                " AND pairing_id = (SELECT pairing_id FROM peers WHERE id = ?)"
+                " ORDER BY seq ASC LIMIT ?",
+                (peer_id, BROADCAST, peer_id, after_seq, peer_id, limit),
+            ).fetchall()
+            return [_row_to_message(r) for r in rows]
         rows = self.db.execute(
             "SELECT * FROM messages WHERE to_peer IN (?, ?) AND from_peer != ? AND seq > ?"
             " AND pairing_id = (SELECT pairing_id FROM peers WHERE id = ?)"
@@ -467,10 +511,9 @@ class Store:
             shared = row["to_peer"] == BROADCAST and members > 2
             if shared:
                 if status == "accepted":
-                    if row["status"] == "delivered":
-                        self.db.execute(
-                            "UPDATE messages SET status = 'accepted' WHERE msg_id = ?", (msg_id,)
-                        )
+                    # One member's accept is not everyone's: leave the shared
+                    # status alone so the sender does not read it as accepted
+                    # by the whole room.
                     return _row_to_message(
                         self.db.execute("SELECT * FROM messages WHERE msg_id = ?", (msg_id,)).fetchone()
                     )
@@ -509,7 +552,7 @@ class Store:
             self.db.execute(
                 "INSERT INTO messages (msg_id, pairing_id, feature_id, from_peer, to_peer, seq, type, text,"
                 " question_id, in_reply_to, ref_msg_id, wait, supersedes, client_msg_id, status, reason, created_at)"
-                " VALUES (?, ?, ?, ?, ?, ?, 'rejected', ?, NULL, NULL, ?, NULL, NULL, ?, 'delivered', NULL, ?)",
+                " VALUES (?, ?, ?, ?, ?, ?, 'rejected', ?, NULL, ?, ?, NULL, NULL, ?, 'delivered', NULL, ?)",
                 (
                     new_id,
                     pairing_id,
@@ -518,6 +561,10 @@ class Store:
                     to_peer,
                     seq,
                     text,
+                    # A rejected question names its question_id here, the id the
+                    # asker's wait_for/ask(wait) is keyed on (ref_msg_id is the
+                    # question's msg_id, which the asker never waits on).
+                    row["question_id"],
                     msg_id,
                     new_ulid(),
                     now_iso,

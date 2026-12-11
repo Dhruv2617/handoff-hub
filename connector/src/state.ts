@@ -57,6 +57,8 @@ export type SessionState = {
   // HANDOFF_HUB_NO_CHANNEL by hand. `undefined` means "not yet determined"
   // (no MCP session has completed its handshake against this state yet).
   channelSupported?: boolean;
+  /** Token whose room-closed notice the Stop-hook poll already showed. */
+  closedNoticeFor?: string;
 };
 
 export function homeDir(): string {

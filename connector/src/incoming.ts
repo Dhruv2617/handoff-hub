@@ -102,7 +102,9 @@ export async function acknowledge(client: Pick<RelayClient, 'setStatus'>, state:
 const PARTIAL_TTL_MS = 30 * 60 * 1000;
 
 function join(p: NonNullable<SessionState['partials']>[string]): Message {
-  const base = p.first ?? p.last;
+  // The part carrying the real type: part 1 normally, the last part for a
+  // 'done' (sent last so it cannot close the feature before the rest).
+  const base = p.first && p.first.type !== 'update' ? p.first : p.last.type !== 'update' ? p.last : (p.first ?? p.last);
   const missing: number[] = [];
   const bodies: string[] = [];
   for (let i = 1; i <= p.total; i++) {
@@ -162,4 +164,25 @@ export function absorbPart(
   }
   const next = Object.keys(partials).length > 0 ? { ...state, partials } : { ...state, partials: undefined };
   return { state: { ...next, lastSeenSeq: Math.max(state.lastSeenSeq, msg.seq) }, messages: out };
+}
+
+/**
+ * Show split-message groups whose missing parts never came (older than the
+ * part TTL) even when no new message arrives to trigger absorbPart: returns
+ * them joined, with the [INCOMPLETE] note, and the state without them.
+ */
+export function flushExpired(state: SessionState, now: number = Date.now()): { state: SessionState; messages: Message[] } {
+  const partials = { ...(state.partials ?? {}) };
+  const out: Message[] = [];
+  for (const [gid, p] of Object.entries(partials)) {
+    if (now - p.createdAt > PARTIAL_TTL_MS) {
+      out.push(join(p));
+      delete partials[gid];
+    }
+  }
+  if (out.length === 0) {
+    return { state, messages: [] };
+  }
+  const next = Object.keys(partials).length > 0 ? { ...state, partials } : { ...state, partials: undefined };
+  return { state: next, messages: out };
 }

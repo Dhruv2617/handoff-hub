@@ -7,7 +7,7 @@ import { acquireLock, loadState, pruneSessions, saveState, stateFile, type Sessi
 import { installExitHandlers } from '../src/server.js';
 import { RelayClient } from '../src/relay-client.js';
 import { splitText, partMarker } from '../src/chunk.js';
-import { absorbPart, applyIncoming, registerWait, activeWaits, WAIT_TTL_MS } from '../src/incoming.js';
+import { absorbPart, applyIncoming, flushExpired, registerWait, activeWaits, WAIT_TTL_MS } from '../src/incoming.js';
 import { sanitizeName, formatPush, wrapUntrusted, UNTRUSTED_FOOTER } from '../src/format.js';
 import { argsEnableChannel } from '../src/channel-flag.js';
 import { startChannel } from '../src/channel.js';
@@ -488,7 +488,9 @@ describe('tools: interleaving, pairing guard, limits', () => {
       const sent = h.client.send.mock.calls.map((c: any[]) => c[0]);
       expect(sent.length).toBeGreaterThan(1);
       expect(sent.every((m: any) => m.text.length <= 32000)).toBe(true);
-      expect(sent.slice(1).every((m: any) => m.type === 'update')).toBe(true);
+      // The real type rides on part 1; a 'done' rides on the LAST part instead.
+      const plainParts = n === 'mark_done' ? sent.slice(0, -1) : sent.slice(1);
+      expect(plainParts.every((m: any) => m.type === 'update')).toBe(true);
       const joined = sent.map((m: any) => m.text.replace(/^\[hh-part \S+ \d+\/\d+\]\n/, '')).join('');
       expect(joined).toBe(big);
     }
@@ -720,3 +722,96 @@ describe('long messages in parts', () => {
   });
 });
 
+describe('communication fixes', () => {
+  test('flushExpired shows a stale incomplete group without any new message', () => {
+    const g = 'F'.repeat(26);
+    const t0 = 1_000_000;
+    const r1 = absorbPart(st(), msg({ msg_id: 'a', seq: 1, type: 'handoff', text: partMarker(g, 1, 2) + 'only half' }), t0);
+    expect(flushExpired(r1.state, t0 + 60_000).messages).toHaveLength(0);
+    const r2 = flushExpired(r1.state, t0 + 31 * 60 * 1000);
+    expect(r2.messages).toHaveLength(1);
+    expect(r2.messages[0]!.type).toBe('handoff');
+    expect(r2.messages[0]!.text).toContain('INCOMPLETE');
+    expect(r2.state.partials).toBeUndefined();
+  });
+
+  test('later parts of a long reply go to the asker, not the whole room', async () => {
+    let current: SessionState | null = st({ peers: { peerB: { name: 'B', role: 'r' }, peerC: { name: 'C', role: 'r' } } });
+    const sent: any[] = [];
+    const client = {
+      send: vi.fn(async (input: any) => {
+        sent.push(input);
+        return msg({ msg_id: `s${sent.length}`, to_peer: sent.length === 1 ? 'peerB' : input.to ?? '*', from_peer: 'peerA' });
+      }),
+      me: vi.fn(),
+      list: vi.fn().mockResolvedValue([]),
+    };
+    const tools = buildTools({
+      client: () => client as any,
+      state: () => current,
+      save: (s) => {
+        current = s;
+      },
+      cwd: '/x',
+      owned: () => true,
+    });
+    await tools.find((t) => t.name === 'reply')!.handler({ in_reply_to: 'B-Q1', answer: 'x'.repeat(70000) });
+    expect(sent.length).toBeGreaterThan(1);
+    expect(sent[0].to).toBeUndefined();
+    for (const later of sent.slice(1)) expect(later.to).toBe('peerB');
+  });
+
+  test('a channel handler from the old room does not write into the new room after re-pair', async () => {
+    let state = st({ pairingId: 'old', lastSeenSeq: 0 });
+    let onMessage!: (m: Message) => Promise<void>;
+    const push = vi.fn(async () => {
+      // the user re-paired while this message was being shown
+      state = st({ pairingId: 'new', lastSeenSeq: 0, peerToken: 'new-tok' });
+    });
+    startChannel({
+      client: {
+        me: vi.fn().mockResolvedValue({ peers: [] }),
+        setStatus: vi.fn().mockResolvedValue(undefined),
+        list: vi.fn().mockResolvedValue([]),
+        stream: (_a: number, om: any) => {
+          onMessage = om;
+          return { close() {} };
+        },
+      } as any,
+      getState: () => state,
+      save: (s) => {
+        state = s;
+      },
+      push,
+    });
+    await onMessage(msg({ msg_id: 'x', seq: 57, type: 'update', text: 'old room' }));
+    expect(state.pairingId).toBe('new');
+    expect(state.lastSeenSeq).toBe(0); // used to become 57, hiding new-room messages 1..57
+  });
+
+  test('a long done sends its done part last and the receiver joins it as one done', async () => {
+    let current: SessionState | null = st();
+    const sent: any[] = [];
+    const client = {
+      send: vi.fn(async (input: any) => {
+        sent.push(input);
+        return msg({ msg_id: `s${sent.length}`, seq: sent.length, type: input.type, text: input.text, from_peer: 'peerA', to_peer: '*' });
+      }),
+      me: vi.fn(),
+      list: vi.fn().mockResolvedValue([]),
+    };
+    const tools = buildTools({ client: () => client as any, state: () => current, save: (x) => (current = x), cwd: '/x', owned: () => true });
+    await tools.find((t) => t.name === 'mark_done')!.handler({ summary: 'z'.repeat(70000) });
+    expect(sent.length).toBeGreaterThan(1);
+    expect(sent.map((m) => m.type)).toEqual([...Array(sent.length - 1).fill('update'), 'done']);
+    expect(sent[sent.length - 1].type).toBe('done');
+    // receiver side
+    let r = { state: st({ peerId: 'peerB' }), messages: [] as Message[] };
+    for (let i = 0; i < sent.length; i++) {
+      r = absorbPart(r.state, msg({ msg_id: `s${i + 1}`, seq: i + 1, type: sent[i].type, text: sent[i].text, from_peer: 'peerA' }));
+    }
+    expect(r.messages).toHaveLength(1);
+    expect(r.messages[0]!.type).toBe('done');
+    expect(r.messages[0]!.text.length).toBe(70000);
+  });
+});

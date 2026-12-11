@@ -11,7 +11,7 @@ Every variable the code reads (`backend/src/hh_relay/main.py`):
 | --- | --- | --- |
 | `PORT` | `8787` | TCP port uvicorn listens on. Platforms usually inject this. |
 | `HH_DB_PATH` | `./relay.db` | Path to the SQLite database file. Must be on persistent storage in deploys. The Dockerfile sets `/data/relay.db`. |
-| `HH_RATE_PER_HOUR` | `20` | Max message sends per sender in a rolling 3600 s window. |
+| `HH_RATE_PER_HOUR` | `300` | Max sends and status changes (accept/reject) per member in a rolling 3600 s window. A long message sent in parts costs one per part. |
 | `HH_ADMIN_TOKEN` | unset | Enables the admin routes (delete a room, exclude a member) used by the viewer's 🗑/✕ buttons. Unset by default: those routes then refuse every request with 503. Set it to a random secret (`openssl rand -hex 24`); only the relay and the viewer process need to know it (they share a container, see below) -- the browser never does. |
 
 The viewer (`frontend/view.py`, a separate process in the same container)

@@ -15,8 +15,7 @@ import { appendFileSync, mkdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { loadState, saveState, acquireLock, homeDir, stateFile, resolveHookSessionId } from '../../src/state.js';
 import { RelayClient, RelayError } from '../../src/relay-client.js';
-import { formatPush } from '../../src/format.js';
-import { absorbPart, acknowledge, applyIncoming } from '../../src/incoming.js';
+import { deliverMessages, fitForHook } from '../../src/deliver.js';
 
 function readStdin(): Promise<string> {
   return new Promise((resolve) => {
@@ -44,6 +43,13 @@ function log(sessionId: string | undefined, event: string): void {
 }
 
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+
+// process.exit() right after a write to a pipe drops whatever has not been
+// flushed yet (anything past the ~64 KB pipe buffer), which cut long messages
+// short. Resolve only once the stream has taken all of it.
+function writeAll(stream: NodeJS.WriteStream, text: string): Promise<void> {
+  return new Promise((resolve) => stream.write(text, () => resolve()));
+}
 
 async function main(): Promise<void> {
   const raw = await readStdin();
@@ -127,7 +133,8 @@ async function main(): Promise<void> {
     const deadline = Date.now() + timeoutSeconds * 1000;
     let messages: Awaited<ReturnType<typeof client.wait>> = [];
     let backoff = 2000;
-    while (messages.length === 0 && Date.now() < deadline) {
+    let shown = false;
+    while (!shown && Date.now() < deadline) {
       // Follow the session's current pairing. An unpair or re-pair while this
       // poll runs must not leave it polling the old room with a dead token:
       // it holds the poll lock, so the poll for the new room would never run.
@@ -147,13 +154,47 @@ async function main(): Promise<void> {
       try {
         messages = await client.wait(now.lastSeenSeq, chunk);
         backoff = 2000;
+        if (messages.length === 0) {
+          continue;
+        }
+        // Same handling as channel.ts, via the shared delivery module: mark
+        // accepted/delivered on the relay, queue gated messages, resolve waits.
+        // Only parts of a longer message so far? Keep polling for the rest.
+        const result = await deliverMessages(cwd, sessionId, client, messages, (e) => log(sessionId, e));
+        if (result.error) {
+          log(sessionId, `delivery stopped: ${result.error}`);
+        }
+        if (result.texts.length > 0) {
+          await writeAll(process.stderr, fitForHook(result.texts.join('\n\n')) + '\n');
+          process.exitCode = 2;
+          log(sessionId, `wake: delivered up to seq ${result.lastSeq}`);
+          shown = true;
+        } else if (result.error) {
+          await sleep(Math.min(backoff, Math.max(0, deadline - Date.now())));
+          backoff = Math.min(backoff * 2, 30000);
+        }
       } catch (e) {
         if (e instanceof RelayError && (e.status === 401 || e.status === 404)) {
           // The relay no longer knows this token. Retrying cannot help; a
-          // re-pair saved meanwhile is picked up on the next loop.
+          // re-pair saved meanwhile is picked up on the next loop. The relay
+          // answers an unpair at once, often before this session's unpair or
+          // pair tool has written its local state: let that land first.
+          await sleep(1500);
           const after = loadState(cwd, sessionId);
           if (!after || !after.pairingId || after.peerToken === token) {
             log(sessionId, `stop: relay rejected the pairing (${e.status})`);
+            // Still paired locally: the room was closed from the other side
+            // (the last other member left, or it was deleted). Tell the user
+            // once, not on every later turn.
+            if (after && after.pairingId && after.closedNoticeFor !== token) {
+              saveState(cwd, { ...after, closedNoticeFor: token }, sessionId);
+              await writeAll(
+                process.stderr,
+                'Handoff Hub: this room is closed (the other member unpaired, or the room was deleted), so no more messages can arrive in it. ' +
+                  'Tell the user in one line. To talk again: run /handoff-hub:unpair, then /handoff-hub:pair.\n'
+              );
+              process.exitCode = 2;
+            }
             return;
           }
           continue;
@@ -164,55 +205,8 @@ async function main(): Promise<void> {
       }
     }
 
-    if (messages.length === 0) {
+    if (!shown) {
       log(sessionId, 'window ended with no messages');
-      return;
-    }
-
-    // Same handling as channel.ts, via the shared incoming module: mark
-    // accepted/delivered on the relay, queue gated messages, resolve waits.
-    // State is re-read per message because it may have moved on (the MCP
-    // channel, tools) while the long-poll was in flight.
-    let delivered = 0;
-    for (const msg of messages) {
-      const current = loadState(cwd, sessionId) ?? state;
-      if (msg.seq <= current.lastSeenSeq) {
-        continue;
-      }
-      const absorbed = absorbPart(current, msg);
-      if (absorbed.messages.length === 0) {
-        saveState(cwd, absorbPart(loadState(cwd, sessionId) ?? current, msg).state, sessionId);
-        continue;
-      }
-      let failed = false;
-      for (const whole of absorbed.messages) {
-        try {
-          await acknowledge(client, current, whole);
-        } catch (e) {
-          log(sessionId, `acknowledge failed for seq ${whole.seq}: ${e instanceof Error ? e.message : String(e)}`);
-          failed = true;
-          break;
-        }
-        const partnerName = current.peers[whole.from_peer]?.name ?? 'a room member';
-        const { resumeIds } = applyIncoming(current, whole);
-        const formatted = formatPush(whole, { mode: current.mode, partnerName, resumeIds });
-        process.stderr.write(formatted.content + '\n');
-      }
-      if (failed) {
-        break;
-      }
-      const fresh = loadState(cwd, sessionId) ?? current;
-      saveState(
-        cwd,
-        absorbed.messages.reduce((st, whole) => applyIncoming(st, whole).state, absorbPart(fresh, msg).state),
-        sessionId
-      );
-      delivered = msg.seq;
-    }
-
-    if (delivered > 0) {
-      process.exitCode = 2;
-      log(sessionId, `wake: delivered up to seq ${delivered}`);
     }
   } finally {
     lock.release();

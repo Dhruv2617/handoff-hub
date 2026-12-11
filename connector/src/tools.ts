@@ -3,9 +3,9 @@ import { RelayClient, RelayError } from './relay-client.js';
 import { newUlid } from './ids.js';
 import { parsePart, partMarker, splitText } from './chunk.js';
 import { SHOW_WORK_HINT, UNTRUSTED_HEADER, UNTRUSTED_FOOTER, formatPush, sanitizeName, wrapUntrusted } from './format.js';
-import { absorbPart, acknowledge, applyIncoming, registerWait } from './incoming.js';
+import { absorbPart, acknowledge, applyIncoming, flushExpired, registerWait } from './incoming.js';
 import { Mode, Role, type Message, type SendInput } from './schema.js';
-import { defaultRelayUrl, stateFile, viewerUrl, type SessionState } from './state.js';
+import { acquireLock, defaultRelayUrl, stateFile, viewerUrl, type SessionState } from './state.js';
 
 export type Tool = {
   name: string;
@@ -66,6 +66,15 @@ function relayErrorMessage(err: RelayError): string {
   }
   if (err.code === 'feature_closed') {
     return 'This feature is already closed (every member marked it done). Call set_feature with a different feature_id to keep talking.';
+  }
+  if (err.code === 'asker_left') {
+    return 'The member who asked that question has left the room, so there is no one to receive the answer. Tell the user.';
+  }
+  if (err.code === 'already_answered') {
+    return 'That question already has your answer (or, in a two-member room, an answer). To change it, call reply again with supersedes set to your earlier reply\'s msg_id.';
+  }
+  if (err.code === 'secret_detected') {
+    return 'The relay refused this text because it looks like it contains a secret (API key, token, password or private key). Remove or mask it, then send again.';
   }
   return `Request failed: ${err.code}.`;
 }
@@ -204,20 +213,34 @@ export function buildTools(deps: ToolDeps): Tool[] {
     const groupId = newUlid();
     const total = pieces.length;
     let first: Message | undefined;
+    let carrier: Message | undefined;
     for (let i = 0; i < total; i++) {
       const text = partMarker(groupId, i + 1, total) + pieces[i];
-      const body = i === 0 ? { ...input, text } : { type: 'update' as const, text };
+      // The real type rides on part 1, except 'done': that one goes LAST, because
+      // a done that closes the feature would make every later part fail.
+      const doneLast = input.type === 'done';
+      const carries = doneLast ? i === total - 1 : i === 0;
+      const body = carries ? { ...input, text } : { type: 'update' as const, text };
+      // Later parts go exactly where part 1 went. The relay routes a reply to
+      // its asker even without `to`; a later part without `to` would go to the
+      // whole room and reach members who never got part 1.
+      const route = i === 0 || !first || first.to_peer === '*' ? base : { ...base, to: first.to_peer };
       try {
-        const m = await sendWithRetry(deps.client(), { ...base, client_msg_id: newUlid(), ...body } as SendInput);
+        const m = await sendWithRetry(deps.client(), { ...route, client_msg_id: newUlid(), ...body } as SendInput);
         first ??= m;
+        if (carries) carrier = m;
       } catch (e) {
         const why = e instanceof RelayError ? relayErrorMessage(e) : e instanceof Error ? e.message : String(e);
+        const fix =
+          e instanceof RelayError && e.code === 'secret_detected'
+            ? 'That part contains something that looks like a secret (key, token, password): remove it, then resend the whole message.'
+            : 'Tell the user, then resend the whole message later.';
         throw new PartialSendError(
-          `Only ${i} of ${total} parts were sent; part ${i + 1} failed: ${why} The receiver will see an incomplete message. Tell the user, then resend the whole message later.`
+          `Only ${i} of ${total} parts were sent; part ${i + 1} failed: ${why} The receiver will see an incomplete message. ${fix}`
         );
       }
     }
-    return first!;
+    return carrier ?? first!;
   }
 
   // Resolve `to` first; on a bad name return the error text and send nothing.
@@ -322,7 +345,7 @@ export function buildTools(deps: ToolDeps): Tool[] {
           return `You are ${state.prefix}. Nobody else is in the room yet.`;
         }
         const online = new Set(me.online);
-        const lines = me.peers.map((p) => `- ${sanitizeName(p.name)} (${sanitizeName(p.role)}, ${online.has(p.id) ? 'online' : 'offline'})`);
+        const lines = me.peers.map((p) => `- ${sanitizeName(p.name)} (${sanitizeName(p.role)}, ${online.has(p.id) ? 'online, listening now' : 'not listening right now; messages wait on the relay and reach it at its next turn or prompt'})`);
         return `You are ${state.prefix}. Room:\n${lines.join('\n')}`;
       }),
     },
@@ -452,7 +475,7 @@ export function buildTools(deps: ToolDeps): Tool[] {
         const all: Message[] = [];
         let after = Math.max(0, state.lastSeenSeq - 20);
         for (let page = 0; page < 20; page++) {
-          const batch = await deps.client().list(after, 100);
+          const batch = await deps.client().list(after, 100, true);
           all.push(...batch);
           if (batch.length < 100) break;
           after = batch[batch.length - 1]!.seq;
@@ -461,18 +484,46 @@ export function buildTools(deps: ToolDeps): Tool[] {
         // 1. Anything that arrived but this session never showed: deliver it now,
         //    through the same path as a live push (parts joined, gated types queued).
         const unseen = all.filter((m) => m.seq > state.lastSeenSeq && m.from_peer !== me);
+        //    Held under the same 'deliver' lock as the Stop-hook poll and the
+        //    prompt hook, so a message racing between them is shown once.
         const delivered: string[] = [];
-        for (const msg of unseen) {
-          const cur = deps.state() ?? state;
-          if (msg.seq <= cur.lastSeenSeq) continue;
-          const absorbed = absorbPart(cur, msg);
-          for (const whole of absorbed.messages) {
-            await acknowledge(deps.client(), cur, whole);
-            const name = cur.peers[whole.from_peer]?.name ?? 'a room member';
-            const { resumeIds } = applyIncoming(cur, whole);
-            delivered.push(formatPush(whole, { mode: cur.mode, partnerName: name, resumeIds }).content);
+        const stale = flushExpired(deps.state() ?? state);
+        if (unseen.length > 0 || stale.messages.length > 0) {
+          let dlock = acquireLock(deps.cwd, 'deliver', deps.sessionId);
+          for (let i = 0; !dlock.owned && i < 100; i++) {
+            await new Promise((r) => setTimeout(r, 100));
+            dlock = acquireLock(deps.cwd, 'deliver', deps.sessionId);
           }
-          mutate((st) => absorbed.messages.reduce((acc, whole) => applyIncoming(acc, whole).state, absorbPart(st, msg).state));
+          if (!dlock.owned) {
+            lines.push('Another delivery of new messages is running right now; they will appear on their own. Call inbox again in a moment if they do not.');
+          }
+          if (dlock.owned) try {
+            // Split messages whose missing parts never came: show what arrived.
+            const flushed = flushExpired(deps.state() ?? state);
+            for (const whole of flushed.messages) {
+              const cur = deps.state() ?? state;
+              await acknowledge(deps.client(), cur, whole);
+              const name = cur.peers[whole.from_peer]?.name ?? 'a room member';
+              delivered.push(formatPush(whole, { mode: cur.mode, partnerName: name }).content);
+            }
+            if (flushed.messages.length > 0) {
+              mutate((st) => flushed.messages.reduce((acc, whole) => applyIncoming(acc, whole).state, flushExpired(st).state));
+            }
+            for (const msg of unseen) {
+              const cur = deps.state() ?? state;
+              if (msg.seq <= cur.lastSeenSeq) continue;
+              const absorbed = absorbPart(cur, msg);
+              for (const whole of absorbed.messages) {
+                await acknowledge(deps.client(), cur, whole);
+                const name = cur.peers[whole.from_peer]?.name ?? 'a room member';
+                const { resumeIds } = applyIncoming(cur, whole);
+                delivered.push(formatPush(whole, { mode: cur.mode, partnerName: name, resumeIds }).content);
+              }
+              mutate((st) => absorbed.messages.reduce((acc, whole) => applyIncoming(acc, whole).state, absorbPart(st, msg).state));
+            }
+          } finally {
+            if (dlock.owned) dlock.release();
+          }
         }
         if (delivered.length > 0) {
           lines.push(`${delivered.length} message(s) had arrived but were never shown in this session. Here they are now:`);
@@ -517,7 +568,8 @@ export function buildTools(deps: ToolDeps): Tool[] {
 
         const now = Date.now();
         if (openQuestions.size > 0) {
-          const qs = await deps.client().questions(state.featureId);
+          // All features: a question asked before set_feature is still open and can still be overdue.
+          const qs = await deps.client().questions();
           const stillOpen = new Set(
             qs
               .filter(

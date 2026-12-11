@@ -350,3 +350,40 @@ def test_full_room_flow(client):
     assert [m["type"] for m in seen] == ["update", "update", "question", "reply", "done", "done", "done"]
     assert all(set(m) == {"msg_id", "from_peer", "to_peer", "type", "seq"} for m in seen)
     assert [m["seq"] for m in seen] == sorted(m["seq"] for m in seen)
+
+
+def test_long_poll_ends_with_401_when_unpaired_mid_wait(client, d_token, m_token):
+    # A wait held open with a token that is unpaired meanwhile must end at once
+    # with 401, not run to its timeout: a poller stuck there holds its lock.
+    result = {}
+
+    def waiter():
+        t0 = time.monotonic()
+        r = client.get("/v1/messages/wait?timeout=20", headers=auth(m_token))
+        result["status"] = r.status_code
+        result["took"] = time.monotonic() - t0
+
+    t = threading.Thread(target=waiter)
+    t.start()
+    time.sleep(0.5)
+    client.delete("/v1/me/pairing", headers=auth(m_token))
+    t.join(timeout=10)
+    assert result.get("status") == 401
+    assert result["took"] < 5
+
+
+def test_accepting_messages_does_not_use_the_send_budget(client, d_token, m_token):
+    # rate_per_hour=20 in the `client` fixture. A receiver acknowledging 25
+    # messages must not be rate limited on its acks or its own sends.
+    ids = []
+    for i in range(19):
+        r = client.post("/v1/messages", headers=auth(d_token),
+                        json={"type": "update", "feature_id": "f", "text": f"u{i}", "client_msg_id": new_ulid()})
+        assert r.status_code == 201
+        ids.append(r.json()["msg_id"])
+    for mid in ids:
+        r = client.post(f"/v1/messages/{mid}/status", headers=auth(m_token), json={"status": "accepted"})
+        assert r.status_code == 204
+    r = client.post("/v1/messages", headers=auth(m_token),
+                    json={"type": "update", "feature_id": "f", "text": "still can send", "client_msg_id": new_ulid()})
+    assert r.status_code == 201

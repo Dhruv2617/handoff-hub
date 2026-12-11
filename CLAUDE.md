@@ -48,7 +48,7 @@ Backend env vars (`PORT`, `HH_DB_PATH`, `HH_RATE_PER_HOUR`, `HH_ADMIN_TOKEN`, `H
 
 **Session ownership / locking**: state and lock are keyed by cwd, or by (cwd, `CLAUDE_CODE_SESSION_ID`) when the host supplies it (hooks get `session_id` on stdin). Only the lock owner (PID file, stale PIDs taken over) may use tools; a non-owner session returns "Another Claude session in this repo owns the pairing. Use that session." If a host does not pass a session id, two sessions in one directory collide this way.
 
-**Fallback delivery**: `HANDOFF_HUB_NO_CHANNEL=1` disables the channel loop; the `Stop` hook `poll-wake.ts` (`asyncRewake`) long-polls instead and uses its own lock kind.
+**Fallback delivery** (no channel, e.g. VS Code, or `HANDOFF_HUB_NO_CHANNEL=1`): the `Stop` hook `poll-wake.ts` (`asyncRewake`) long-polls for one window after each turn and follows a re-pair; the `UserPromptSubmit` hook `prompt-deliver.ts` delivers anything missed when the user next types. Both go through `src/deliver.ts` under a short `deliver` lock (as does the `inbox` tool), so a message shows once. Claude Code caps hook output at 10,000 chars, so `fitForHook` saves longer text to `~/.handoff-hub/inbox/` and tells Claude to read it (`inbox-read-allow.ts` pre-approves that Read). Write hook output with a flush callback before `process.exit`, or pipe output past 64 KB is lost.
 
 ## Plugin bundling (easy to get wrong)
 

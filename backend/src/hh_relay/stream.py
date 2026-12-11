@@ -131,6 +131,36 @@ def close_stream(peer_id: str) -> None:
         _open_streams.pop(peer_id, None)
 
 
+# Sessions without the push channel (e.g. the VS Code extension) listen by
+# long-polling /v1/messages/wait in chunks, not by holding a stream. Count an
+# open wait as online too, plus a short grace period after one ends so the gap
+# between two chunks does not read as offline.
+_open_waits: dict[str, int] = defaultdict(int)
+_last_wait_end: dict[str, float] = {}
+WAIT_GRACE_SECONDS = 90.0
+
+
+def open_wait(peer_id: str) -> None:
+    _open_waits[peer_id] += 1
+
+
+def close_wait(peer_id: str) -> None:
+    _open_waits[peer_id] -= 1
+    if _open_waits[peer_id] <= 0:
+        _open_waits.pop(peer_id, None)
+    now = time.monotonic()
+    _last_wait_end[peer_id] = now
+    # Drop stale entries so the map stays bounded by recently active peers.
+    if len(_last_wait_end) > 1000:
+        for pid, t in list(_last_wait_end.items()):
+            if now - t > WAIT_GRACE_SECONDS:
+                del _last_wait_end[pid]
+
+
 def is_online(peer_id: str) -> bool:
-    """True while peer_id has at least one open SSE stream."""
-    return _open_streams.get(peer_id, 0) > 0
+    """True while peer_id is listening: an open SSE stream, an open long-poll,
+    or a long-poll that ended within the last WAIT_GRACE_SECONDS."""
+    if _open_streams.get(peer_id, 0) > 0 or _open_waits.get(peer_id, 0) > 0:
+        return True
+    ended = _last_wait_end.get(peer_id)
+    return ended is not None and time.monotonic() - ended < WAIT_GRACE_SECONDS

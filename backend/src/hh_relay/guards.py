@@ -8,12 +8,17 @@ from collections.abc import Callable
 SECRET_PATTERNS: dict[str, re.Pattern] = {
     "aws_key": re.compile(r"AKIA[0-9A-Z]{16}"),
     "private_key": re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----"),
-    "openai_style": re.compile(r"\bsk-[A-Za-z0-9_-]{20,}"),
+    "openai_style": re.compile(r"(?<![A-Za-z0-9_-])sk-[A-Za-z0-9_-]{20,}"),
     "github_token": re.compile(r"\bgh[pousr]_[A-Za-z0-9]{36}\b"),
     "slack_token": re.compile(r"\bxox[abprs]-[A-Za-z0-9-]{10,}"),
+    # An env-style assignment of a literal secret, e.g. API_KEY=9f8e7d6c5b4a3210.
+    # The value must be one bare token holding a digit, alone on its line:
+    # code that merely names a key (token = request.headers.get(...),
+    # apiKey: process.env.X, password: z.string().min(8)) is ordinary handoff
+    # text and must not be refused.
     "env_secret": re.compile(
         r"^[ \t]*(?:export[ \t]+)?[A-Z0-9_]*(?:KEY|SECRET|TOKEN|PASSWORD)[A-Z0-9_]*"
-        r"[ \t]*[=:][ \t]*[\"']?\S{12,}$",
+        r"[ \t]*[=:][ \t]*([\"']?)(?=[A-Za-z0-9_+/=.~-]*\d)[A-Za-z0-9_+/=.~-]{12,}\1[ \t]*,?[ \t]*$",
         re.MULTILINE | re.IGNORECASE,
     ),
     "github_pat": re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,}"),

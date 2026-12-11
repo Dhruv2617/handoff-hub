@@ -153,8 +153,10 @@ export class RelayClient {
     return this.request('POST', '/v1/messages', { body: input });
   }
 
-  async list(afterSeq = 0, limit = 100): Promise<Message[]> {
-    return this.request('GET', '/v1/messages', { query: { after_seq: afterSeq, limit } });
+  async list(afterSeq = 0, limit = 100, includeOwn = false): Promise<Message[]> {
+    return this.request('GET', '/v1/messages', {
+      query: { after_seq: afterSeq, limit, ...(includeOwn ? { include_own: 'true' } : {}) },
+    });
   }
 
   async wait(afterSeq = 0, timeout = 30): Promise<Message[]> {

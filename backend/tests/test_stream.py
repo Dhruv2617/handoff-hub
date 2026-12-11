@@ -26,6 +26,18 @@ def test_partner_online_flips(client, d_token, m_token):
     assert client.get("/v1/me", headers=auth(d_token)).json()["partner_online"] is False
 
 
+def test_long_poll_counts_as_online_with_grace(client, d_token, m_token, monkeypatch):
+    # Sessions without the push channel listen by long-polling /wait in
+    # chunks. They must read as online, including the gap between chunks.
+    from hh_relay import stream
+
+    assert client.get("/v1/me", headers=auth(d_token)).json()["partner_online"] is False
+    client.get("/v1/messages/wait?timeout=0", headers=auth(m_token))
+    assert client.get("/v1/me", headers=auth(d_token)).json()["partner_online"] is True
+    monkeypatch.setattr(stream, "WAIT_GRACE_SECONDS", 0.0)
+    assert client.get("/v1/me", headers=auth(d_token)).json()["partner_online"] is False
+
+
 def test_pending_pairing_sse_does_not_fire_false_unpaired(client, send):
     # C1: a pairing stays 'pending' (no partner) until someone joins. The
     # creator's own SSE stream must not treat "no partner yet" as "unpaired"

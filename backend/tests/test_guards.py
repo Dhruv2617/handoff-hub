@@ -40,10 +40,24 @@ def test_21st_send_in_an_hour_is_limited(clock):
 
 
 def test_env_secret_variants():
-    assert find_secrets("export API_KEY=abcdefghijklmnop") == ["env_secret"]
+    assert find_secrets("export API_KEY=abcd1234efgh5678") == ["env_secret"]
     assert find_secrets("db_password = hunter2hunter2") == ["env_secret"]
-    assert find_secrets("SECRET_TOKEN: abcdefghijklmnop") == ["env_secret"]
-    assert find_secrets("notes\r\nAPI_KEY=abcdefghijklmnop\r\nmore") == ["env_secret"]
+    assert find_secrets("SECRET_TOKEN: abcd1234efgh5678") == ["env_secret"]
+    assert find_secrets("notes\r\nAPI_KEY=abcd1234efgh5678\r\nmore") == ["env_secret"]
+
+
+def test_code_that_names_a_key_is_not_flagged():
+    # Handoffs quote code; naming a key is not leaking one.
+    for text in [
+        '    token = request.headers.get("Authorization")',
+        "  apiKey: process.env.OPENAI_API_KEY,",
+        "token_hash = hashlib.sha256(token.encode()).hexdigest()",
+        "password: z.string().min(8),",
+        'KEY_PREFIX = "handoff-hub-"',
+        'SECRET_KEY = os.environ["SECRET_KEY"]',
+        "task-sk-abcdefghijklmnopqrstuvwxyz",
+    ]:
+        assert find_secrets(text) == [], text
 
 
 def test_more_token_formats_detected():

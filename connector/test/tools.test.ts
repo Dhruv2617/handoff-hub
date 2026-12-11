@@ -268,8 +268,8 @@ describe('buildTools', () => {
       online: ['peerB'],
     });
     const result = await call('peer', {});
-    expect(result).toContain('Manish (frontend, online)');
-    expect(result).toContain('Priya (design, offline)');
+    expect(result).toContain('Manish (frontend, online, listening now)');
+    expect(result).toContain('Priya (design, not listening right now');
   });
 
   test('send_handoff without to sends no to field', async () => {

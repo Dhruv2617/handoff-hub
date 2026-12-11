@@ -2,7 +2,7 @@ import type { RelayClient } from './relay-client.js';
 import type { Message } from './schema.js';
 import type { SessionState } from './state.js';
 import { formatPush, type FormattedPush } from './format.js';
-import { absorbPart, acknowledge, applyIncoming } from './incoming.js';
+import { absorbPart, acknowledge, applyIncoming, flushExpired } from './incoming.js';
 
 export type ChannelDeps = {
   client: RelayClient;
@@ -48,6 +48,7 @@ export function startChannel(deps: ChannelDeps): { stop(): void } {
   };
 
   const handleMessage = async (msg: Message): Promise<void> => {
+    const pairingId = deps.getState().pairingId;
     if (msg.seq <= deps.getState().lastSeenSeq) {
       return;
     }
@@ -56,33 +57,72 @@ export function startChannel(deps: ChannelDeps): { stop(): void } {
     try {
       const me = await deps.client.me();
       const relayMode = me.peer?.mode;
-      if (relayMode && relayMode !== deps.getState().mode) {
+      if (relayMode && relayMode !== deps.getState().mode && deps.getState().pairingId === pairingId) {
         update((s) => ({ ...s, mode: relayMode }));
       }
     } catch {
       // keep local mode
     }
 
+    // One clock reading and one mode per message: the parts TTL and the
+    // manual-mode gate must not change between deciding and saving.
+    const now = Date.now();
+    const mode = deps.getState().mode;
+    // After an unpair/re-pair, a handler still in flight from the old room
+    // must not touch the new room's state (seq numbers are per room).
+    const sameRoom = (): boolean => deps.getState().pairingId === pairingId;
+    const withMode = (s: SessionState, whole: Message): SessionState => ({
+      ...applyIncoming({ ...s, mode }, whole, now).state,
+      mode: s.mode,
+    });
+
     // Long messages arrive as parts; show them to Claude as ONE message once complete.
-    const absorbed = absorbPart(deps.getState(), msg);
+    const absorbed = absorbPart(deps.getState(), msg, now);
     if (absorbed.messages.length === 0) {
-      update((s) => absorbPart(s, msg).state);
+      update((s) => (s.pairingId === pairingId ? absorbPart(s, msg, now).state : s));
       return;
     }
     for (const whole of absorbed.messages) {
-      await acknowledge(deps.client, deps.getState(), whole);
+      if (!sameRoom()) return;
+      await acknowledge(deps.client, { ...deps.getState(), mode }, whole);
 
       const before = deps.getState();
+      if (before.pairingId !== pairingId) return;
       const partnerName = before.peers[whole.from_peer]?.name ?? 'a room member';
-      const { resumeIds } = applyIncoming(before, whole);
-      const formatted = formatPush(whole, { mode: before.mode, partnerName, resumeIds });
+      const { resumeIds } = applyIncoming({ ...before, mode }, whole, now);
+      const formatted = formatPush(whole, { mode, partnerName, resumeIds });
 
       // Push before persisting lastSeenSeq/pending/waits: if push throws, the
       // message must not be marked as seen/delivered, so redelivery can pick it up.
       await deps.push(formatted);
     }
 
-    update((s) => absorbed.messages.reduce((st, whole) => applyIncoming(st, whole).state, absorbPart(s, msg).state));
+    update((s) =>
+      s.pairingId === pairingId
+        ? absorbed.messages.reduce((st, whole) => withMode(st, whole), absorbPart(s, msg, now).state)
+        : s
+    );
+  };
+
+  // Split messages whose missing parts never arrived: show what came, marked
+  // incomplete, instead of waiting for some later message to trigger it.
+  const flushStale = async (): Promise<void> => {
+    const pairingId = deps.getState().pairingId;
+    const flushed = flushExpired(deps.getState());
+    for (const whole of flushed.messages) {
+      const st = deps.getState();
+      if (st.pairingId !== pairingId) return;
+      await acknowledge(deps.client, st, whole);
+      const partnerName = st.peers[whole.from_peer]?.name ?? 'a room member';
+      await deps.push(formatPush(whole, { mode: st.mode, partnerName }));
+    }
+    if (flushed.messages.length > 0) {
+      update((s) =>
+        s.pairingId === pairingId
+          ? flushed.messages.reduce((st, whole) => applyIncoming(st, whole).state, flushExpired(s).state)
+          : s
+      );
+    }
   };
 
   // After any (re)connect, fetch what the stream may have missed (e.g. while
@@ -133,7 +173,17 @@ export function startChannel(deps: ChannelDeps): { stop(): void } {
   // Every (re)connect: pull the authoritative roster. 'paired'/'left' events
   // only cover changes seen while connected, so after a sleep or reconnect the
   // local roster could otherwise be stale.
+  // Queue a stale-parts flush behind any message handling in flight.
+  const scheduleFlush = (): void => {
+    queue = queue.then(flushStale).catch((err) => {
+      console.error('[channel] failed to flush incomplete messages', err);
+    });
+  };
+  const flushTimer = setInterval(scheduleFlush, 5 * 60 * 1000);
+  flushTimer.unref?.();
+
   const onOpen = (): void => {
+    const pairingId = deps.getState().pairingId;
     void deps.client
       .me()
       .then((me) => {
@@ -141,19 +191,22 @@ export function startChannel(deps: ChannelDeps): { stop(): void } {
         for (const p of me.peers) {
           peers[p.id] = { name: p.name, role: p.role };
         }
-        update((current) => ({ ...current, peers, mode: me.peer?.mode ?? current.mode }));
+        update((current) =>
+          current.pairingId === pairingId ? { ...current, peers, mode: me.peer?.mode ?? current.mode } : current
+        );
       })
       .catch(() => {
         // Best-effort; the event stream keeps the roster roughly current.
       })
       .finally(() => {
-        void backfill();
+        void backfill().then(scheduleFlush);
       });
   };
   const handle = deps.client.stream(deps.getState().lastSeenSeq, onMessage, onUnpaired, onPaired, onLeft, onOpen);
 
   return {
     stop(): void {
+      clearInterval(flushTimer);
       handle.close();
     },
   };

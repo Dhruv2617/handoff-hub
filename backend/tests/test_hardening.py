@@ -69,24 +69,24 @@ def test_status_reason_is_bounded_scanned_and_rate_limited(client):
     assert ok.status_code == 204
 
 
-def test_status_counts_against_rate_limit():
+def test_accept_is_free_but_reject_counts_against_rate_limit():
+    # Accepting is the receiver's acknowledgement: charging it made busy
+    # receivers stall on 429. A rejection sends a message back, so it counts.
     app = create_app(Store(db=None), rate_per_hour=1)
     with TestClient(app) as c:
         pid, (d, m) = _room(c)
-        sent = c.post("/v1/messages", headers=auth(d["peer_token"]), json=_body(type="handoff")).json()
-        for _ in range(1):
-            r = c.post(
-                f"/v1/messages/{sent['msg_id']}/status",
-                headers=auth(m["peer_token"]),
-                json={"status": "accepted"},
-            )
-            assert r.status_code == 204
-        again = c.post(
-            f"/v1/messages/{sent['msg_id']}/status",
-            headers=auth(m["peer_token"]),
-            json={"status": "accepted"},
+        one = c.post("/v1/messages", headers=auth(d["peer_token"]), json=_body(type="handoff")).json()
+        two = c.post("/v1/messages", headers=auth(d["peer_token"]), json=_body(type="handoff"))
+        assert two.status_code == 429  # d's own budget of 1 is spent
+        ok = c.post(f"/v1/messages/{one['msg_id']}/status", headers=auth(m["peer_token"]), json={"status": "accepted"})
+        assert ok.status_code == 204
+        mine = c.post("/v1/messages", headers=auth(m["peer_token"]), json=_body(type="handoff")).json()
+        rej = c.post(
+            f"/v1/messages/{mine['msg_id']}/status",
+            headers=auth(d["peer_token"]),
+            json={"status": "rejected", "reason": "no"},
         )
-        assert again.status_code == 429
+        assert rej.status_code == 429
 
 
 def test_oversized_inputs_rejected(client):

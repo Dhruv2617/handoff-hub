@@ -19,6 +19,7 @@ from hh_relay.store import Store, StoreError
 from hh_relay.stream import (
     close_room,
     close_stream,
+    close_wait,
     event_for,
     is_online,
     notify,
@@ -26,6 +27,7 @@ from hh_relay.stream import (
     notify_joined,
     notify_unpaired,
     open_stream,
+    open_wait,
     publish_room,
     subscribe_room,
     sweep_events,
@@ -409,7 +411,8 @@ def create_app(
         try:
             message = store.send(peer["id"], send_input)
         except StoreError as e:
-            rate_limiter.refund(peer["id"])
+            if not is_duplicate:  # already refunded above; a second pop drops a real hit
+                rate_limiter.refund(peer["id"])
             raise HTTPException(status_code=_store_error_status(e.code), detail={"error": e.code})
 
         if not is_duplicate:
@@ -418,9 +421,12 @@ def create_app(
 
     @app.get("/v1/messages")
     async def list_messages_route(
-        after_seq: int = 0, limit: int = Query(default=100, ge=1, le=1000), peer=Depends(auth)
+        after_seq: int = 0,
+        limit: int = Query(default=100, ge=1, le=1000),
+        include_own: bool = False,
+        peer=Depends(auth),
     ):
-        return [m.model_dump() for m in store.list_for(peer["id"], after_seq, limit)]
+        return [m.model_dump() for m in store.list_for(peer["id"], after_seq, limit, include_own)]
 
     @app.get("/v1/messages/wait")
     async def wait_messages_route(after_seq: int = 0, timeout: float = 30, peer=Depends(auth)):
@@ -428,40 +434,60 @@ def create_app(
         loop = asyncio.get_event_loop()
         deadline = loop.time() + timeout
         peer_id = peer["id"]
-        while True:
-            msgs = store.list_for(peer_id, after_seq)
-            if msgs:
-                return [m.model_dump() for m in msgs]
-            remaining = deadline - loop.time()
-            if remaining <= 0:
-                return []
-            ev = event_for(peer_id)
-            try:
-                await asyncio.wait_for(ev.wait(), timeout=remaining)
-            except asyncio.TimeoutError:
-                pass
+        open_wait(peer_id)
+        try:
+            while True:
+                # Unpaired (by this peer, its partner, or an operator) since the
+                # wait began: answer as auth would now, instead of holding a dead
+                # token's wait open until it times out.
+                if store.pairing_status_for_peer(peer_id) in (None, "closed"):
+                    raise HTTPException(status_code=401, detail={"error": "unauthorized"})
+                msgs = store.list_for(peer_id, after_seq)
+                if msgs:
+                    return [m.model_dump() for m in msgs]
+                remaining = deadline - loop.time()
+                if remaining <= 0:
+                    return []
+                ev = event_for(peer_id)
+                try:
+                    await asyncio.wait_for(ev.wait(), timeout=remaining)
+                except asyncio.TimeoutError:
+                    pass
+        finally:
+            close_wait(peer_id)
 
     @app.post("/v1/messages/{msg_id}/status", status_code=204)
     async def set_status_route(msg_id: str, body: _StatusBody, peer=Depends(auth)):
-        ok, retry_after = rate_limiter.hit(peer["id"])
-        if not ok:
-            raise HTTPException(
-                status_code=429, detail={"error": "rate_limited", "retry_after": retry_after}
-            )
+        # Accepting is how a receiver acknowledges what it was sent: it must
+        # never share the sender budget, or a busy receiver hits 429 on acks
+        # and its incoming stream stalls redelivering the same message. Only a
+        # rejection (which sends a new message back) is charged.
+        charged = body.status == "rejected"
+        if charged:
+            ok, retry_after = rate_limiter.hit(peer["id"])
+            if not ok:
+                raise HTTPException(
+                    status_code=429, detail={"error": "rate_limited", "retry_after": retry_after}
+                )
+
+        def refund() -> None:
+            if charged:
+                rate_limiter.refund(peer["id"])
+
         if body.reason:
             found = find_secrets(body.reason)
             if found:
-                rate_limiter.refund(peer["id"])
+                refund()
                 raise HTTPException(
                     status_code=422, detail={"error": "secret_detected", "patterns": found}
                 )
         try:
             result = store.set_status(peer["id"], msg_id, body.status, body.reason)
         except StoreError as e:
-            rate_limiter.refund(peer["id"])
+            refund()
             raise HTTPException(status_code=_store_error_status(e.code), detail={"error": e.code})
         if result is None:
-            rate_limiter.refund(peer["id"])
+            refund()
             raise HTTPException(status_code=404, detail={"error": "message_not_found"})
         if body.status == "rejected":
             _notify_recipients(peer["id"], result)

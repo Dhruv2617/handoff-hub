@@ -52,11 +52,11 @@ def test_remove_peer_keeps_room_active_with_two_left(store, db):
     assert db.execute("select status from pairings").fetchone()["status"] == "active"
 
 
-def test_remove_peer_with_one_left_goes_pending(store, db):
+def test_remove_peer_with_one_left_closes_like_unpair(store, db):
     a = store.create_pairing("Dhruv", "backend")
     b = store.join_pairing(a["code"], "Manish", "frontend")
     store.admin_remove_peer(b["peer_id"])
-    assert db.execute("select status from pairings").fetchone()["status"] == "pending"
+    assert db.execute("select status from pairings").fetchone()["status"] == "closed"
 
 
 def test_unpair_one_of_three_keeps_room_active(store, db):
@@ -241,8 +241,9 @@ def test_two_peer_done_still_closes(paired, store):
 
 def test_broadcast_accept_idempotent_across_recipients(trio, store):
     h = _send(store, trio["d"], type="handoff")
-    assert store.set_status(trio["m"], h.msg_id, "accepted").status == "accepted"
-    assert store.set_status(trio["p"], h.msg_id, "accepted").status == "accepted"
+    # One member's accept is not the whole room's: the shared status stays.
+    assert store.set_status(trio["m"], h.msg_id, "accepted").status == "delivered"
+    assert store.set_status(trio["p"], h.msg_id, "accepted").status == "delivered"
 
 
 def test_broadcast_reject_notifies_original_sender(trio, store):
@@ -351,13 +352,14 @@ def test_purge_closed_removes_old_closed_rooms_only(store, clock):
     assert store.purge_closed(30) == 0
     clock.advance(25 * 86400)
     fresh = store.create_pairing("Quinn", "y")
-    assert store.purge_closed(30) == 1
+    # The closed room and the room nobody joined in 35 days both go.
+    assert store.purge_closed(30) == 2
     assert store.pairing_status(old["pairing_id"]) is None
     assert store.peers_of(old["pairing_id"]) == []
     assert store.db.execute(
         "SELECT COUNT(*) AS n FROM pair_codes WHERE pairing_id = ?", (old["pairing_id"],)
     ).fetchone()["n"] == 0
-    assert store.pairing_status(live["pairing_id"]) == "pending"
+    assert store.pairing_status(live["pairing_id"]) is None
     assert store.pairing_status(fresh["pairing_id"]) == "pending"
     assert j["peer_id"]
 
@@ -390,3 +392,57 @@ def test_indexes_created_for_new_and_legacy_dbs(tmp_path):
         "SELECT 1 FROM sqlite_master WHERE name = 'idx_peers_token_hash'"
     ).fetchone() is not None
     again.close()
+
+
+# --- communication fixes ---------------------------------------------------
+
+def test_broadcast_question_can_be_answered_by_each_member_of_a_trio(store, trio, ask, reply):
+    q = ask(trio["d"], "what do you each think?")
+    reply(trio["m"], q.question_id, "Manish's view")
+    reply(trio["p"], q.question_id, "Priya's view")  # used to fail: already_answered
+    with pytest.raises(StoreError) as e:
+        reply(trio["m"], q.question_id, "Manish again, without supersedes")
+    assert e.value.code == "already_answered"
+
+
+def test_rejecting_a_question_names_its_question_id(store, paired, ask):
+    d, m = paired
+    q = ask(d, "can you check this?")
+    store.set_status(m, q.msg_id, "rejected", "busy")
+    rejected = [x for x in store.list_for(d, 0) if x.type == "rejected"]
+    assert rejected and rejected[0].in_reply_to == q.question_id
+    assert rejected[0].ref_msg_id == q.msg_id
+
+
+def test_idempotent_retry_returns_stored_message_after_recipient_left(store, trio):
+    body = SendInput(type="update", feature_id="f", text="for Priya", to=trio["p"], client_msg_id=new_ulid())
+    first = store.send(trio["d"], body)
+    store.unpair(trio["p"])
+    again = store.send(trio["d"], body)  # used to fail: unknown_recipient
+    assert again.msg_id == first.msg_id
+
+
+def test_list_include_own_adds_my_sends_only_on_request(store, paired, update):
+    d, m = paired
+    update(d, "mine")
+    update(m, "theirs")
+    assert [x.text for x in store.list_for(d, 0)] == ["theirs"]
+    assert [x.text for x in store.list_for(d, 0, include_own=True)] == ["mine", "theirs"]
+
+
+
+def test_reply_to_a_member_who_left_is_refused_with_asker_left(store, trio, ask, reply):
+    q = ask(trio["m"], "question from Manish")
+    store.unpair(trio["m"])
+    with pytest.raises(StoreError) as e:
+        reply(trio["d"], q.question_id, "too late")
+    assert e.value.code == "asker_left"
+
+
+def test_reply_uses_the_question_feature_even_if_mine_is_closed(store, paired, ask, reply, mark_done):
+    d, m = paired
+    q = ask(d, "about feature f", feature_id="f")
+    mark_done(d, feature_id="g")
+    mark_done(m, feature_id="g")  # feature g is closed for both
+    r = reply(m, q.question_id, "answer", feature_id="g")
+    assert r.feature_id == "f"

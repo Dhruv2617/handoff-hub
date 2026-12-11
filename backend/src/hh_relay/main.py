@@ -10,7 +10,7 @@ from hh_relay.store import Store
 def run() -> None:
     port = int(os.environ.get("PORT", "8787"))
     db_path = os.environ.get("HH_DB_PATH", "./relay.db")
-    rate_per_hour = int(os.environ.get("HH_RATE_PER_HOUR", "20"))
+    rate_per_hour = int(os.environ.get("HH_RATE_PER_HOUR", "300"))
     admin_token = os.environ.get("HH_ADMIN_TOKEN") or None
     pair_rate_per_hour = int(os.environ.get("HH_PAIR_RATE_PER_HOUR", "30"))
     retention_days = float(os.environ.get("HH_RETENTION_DAYS", "30"))

@@ -37,6 +37,15 @@
             "command": "node \"${CLAUDE_PLUGIN_ROOT}/dist/hooks/auto-allow.js\""
           }
         ]
+      },
+      {
+        "matcher": "^Read$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/dist/hooks/inbox-read-allow.js\""
+          }
+        ]
       }
     ],
     "Stop": [
@@ -47,6 +56,17 @@
             "command": "node \"${CLAUDE_PLUGIN_ROOT}/dist/hooks/poll-wake.js\"",
             "asyncRewake": true,
             "timeout": 3630
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/dist/hooks/prompt-deliver.js\"",
+            "timeout": 20
           }
         ]
       }

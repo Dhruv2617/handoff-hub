@@ -20740,8 +20740,10 @@ var RelayClient = class {
   async send(input) {
     return this.request("POST", "/v1/messages", { body: input });
   }
-  async list(afterSeq = 0, limit = 100) {
-    return this.request("GET", "/v1/messages", { query: { after_seq: afterSeq, limit } });
+  async list(afterSeq = 0, limit = 100, includeOwn = false) {
+    return this.request("GET", "/v1/messages", {
+      query: { after_seq: afterSeq, limit, ...includeOwn ? { include_own: "true" } : {} }
+    });
   }
   async wait(afterSeq = 0, timeout = 30) {
     return this.request("GET", "/v1/messages/wait", {
@@ -21305,7 +21307,7 @@ async function acknowledge(client, state, msg) {
 }
 var PARTIAL_TTL_MS = 30 * 60 * 1e3;
 function join(p) {
-  const base = p.first ?? p.last;
+  const base = p.first && p.first.type !== "update" ? p.first : p.last.type !== "update" ? p.last : p.first ?? p.last;
   const missing = [];
   const bodies = [];
   for (let i = 1; i <= p.total; i++) {
@@ -21351,6 +21353,21 @@ function absorbPart(state, msg, now = Date.now()) {
   }
   const next = Object.keys(partials).length > 0 ? { ...state, partials } : { ...state, partials: void 0 };
   return { state: { ...next, lastSeenSeq: Math.max(state.lastSeenSeq, msg.seq) }, messages: out };
+}
+function flushExpired(state, now = Date.now()) {
+  const partials = { ...state.partials ?? {} };
+  const out = [];
+  for (const [gid, p] of Object.entries(partials)) {
+    if (now - p.createdAt > PARTIAL_TTL_MS) {
+      out.push(join(p));
+      delete partials[gid];
+    }
+  }
+  if (out.length === 0) {
+    return { state, messages: [] };
+  }
+  const next = Object.keys(partials).length > 0 ? { ...state, partials } : { ...state, partials: void 0 };
+  return { state: next, messages: out };
 }
 
 // src/schema.ts
@@ -21426,6 +21443,15 @@ function relayErrorMessage(err) {
   }
   if (err.code === "feature_closed") {
     return "This feature is already closed (every member marked it done). Call set_feature with a different feature_id to keep talking.";
+  }
+  if (err.code === "asker_left") {
+    return "The member who asked that question has left the room, so there is no one to receive the answer. Tell the user.";
+  }
+  if (err.code === "already_answered") {
+    return "That question already has your answer (or, in a two-member room, an answer). To change it, call reply again with supersedes set to your earlier reply's msg_id.";
+  }
+  if (err.code === "secret_detected") {
+    return "The relay refused this text because it looks like it contains a secret (API key, token, password or private key). Remove or mask it, then send again.";
   }
   return `Request failed: ${err.code}.`;
 }
@@ -21521,20 +21547,26 @@ function buildTools(deps) {
     const groupId = newUlid();
     const total = pieces.length;
     let first;
+    let carrier;
     for (let i = 0; i < total; i++) {
       const text = partMarker(groupId, i + 1, total) + pieces[i];
-      const body = i === 0 ? { ...input, text } : { type: "update", text };
+      const doneLast = input.type === "done";
+      const carries = doneLast ? i === total - 1 : i === 0;
+      const body = carries ? { ...input, text } : { type: "update", text };
+      const route = i === 0 || !first || first.to_peer === "*" ? base : { ...base, to: first.to_peer };
       try {
-        const m = await sendWithRetry(deps.client(), { ...base, client_msg_id: newUlid(), ...body });
+        const m = await sendWithRetry(deps.client(), { ...route, client_msg_id: newUlid(), ...body });
         first ??= m;
+        if (carries) carrier = m;
       } catch (e) {
         const why = e instanceof RelayError ? relayErrorMessage(e) : e instanceof Error ? e.message : String(e);
+        const fix = e instanceof RelayError && e.code === "secret_detected" ? "That part contains something that looks like a secret (key, token, password): remove it, then resend the whole message." : "Tell the user, then resend the whole message later.";
         throw new PartialSendError(
-          `Only ${i} of ${total} parts were sent; part ${i + 1} failed: ${why} The receiver will see an incomplete message. Tell the user, then resend the whole message later.`
+          `Only ${i} of ${total} parts were sent; part ${i + 1} failed: ${why} The receiver will see an incomplete message. ${fix}`
         );
       }
     }
-    return first;
+    return carrier ?? first;
   }
   async function sendTo(s, to, input) {
     let state = s;
@@ -21630,7 +21662,7 @@ Room page: ${url}`;
           return `You are ${state.prefix}. Nobody else is in the room yet.`;
         }
         const online = new Set(me.online);
-        const lines = me.peers.map((p) => `- ${sanitizeName(p.name)} (${sanitizeName(p.role)}, ${online.has(p.id) ? "online" : "offline"})`);
+        const lines = me.peers.map((p) => `- ${sanitizeName(p.name)} (${sanitizeName(p.role)}, ${online.has(p.id) ? "online, listening now" : "not listening right now; messages wait on the relay and reach it at its next turn or prompt"})`);
         return `You are ${state.prefix}. Room:
 ${lines.join("\n")}`;
       })
@@ -21754,24 +21786,49 @@ Question sent to ${who}.` + sayWhatYouSent(who, `what you asked ${who}.`);
         const all = [];
         let after = Math.max(0, state.lastSeenSeq - 20);
         for (let page = 0; page < 20; page++) {
-          const batch = await deps.client().list(after, 100);
+          const batch = await deps.client().list(after, 100, true);
           all.push(...batch);
           if (batch.length < 100) break;
           after = batch[batch.length - 1].seq;
         }
         const unseen = all.filter((m) => m.seq > state.lastSeenSeq && m.from_peer !== me);
         const delivered = [];
-        for (const msg of unseen) {
-          const cur = deps.state() ?? state;
-          if (msg.seq <= cur.lastSeenSeq) continue;
-          const absorbed = absorbPart(cur, msg);
-          for (const whole of absorbed.messages) {
-            await acknowledge(deps.client(), cur, whole);
-            const name = cur.peers[whole.from_peer]?.name ?? "a room member";
-            const { resumeIds } = applyIncoming(cur, whole);
-            delivered.push(formatPush(whole, { mode: cur.mode, partnerName: name, resumeIds }).content);
+        const stale = flushExpired(deps.state() ?? state);
+        if (unseen.length > 0 || stale.messages.length > 0) {
+          let dlock = acquireLock(deps.cwd, "deliver", deps.sessionId);
+          for (let i = 0; !dlock.owned && i < 100; i++) {
+            await new Promise((r) => setTimeout(r, 100));
+            dlock = acquireLock(deps.cwd, "deliver", deps.sessionId);
           }
-          mutate((st) => absorbed.messages.reduce((acc, whole) => applyIncoming(acc, whole).state, absorbPart(st, msg).state));
+          if (!dlock.owned) {
+            lines.push("Another delivery of new messages is running right now; they will appear on their own. Call inbox again in a moment if they do not.");
+          }
+          if (dlock.owned) try {
+            const flushed = flushExpired(deps.state() ?? state);
+            for (const whole of flushed.messages) {
+              const cur = deps.state() ?? state;
+              await acknowledge(deps.client(), cur, whole);
+              const name = cur.peers[whole.from_peer]?.name ?? "a room member";
+              delivered.push(formatPush(whole, { mode: cur.mode, partnerName: name }).content);
+            }
+            if (flushed.messages.length > 0) {
+              mutate((st) => flushed.messages.reduce((acc, whole) => applyIncoming(acc, whole).state, flushExpired(st).state));
+            }
+            for (const msg of unseen) {
+              const cur = deps.state() ?? state;
+              if (msg.seq <= cur.lastSeenSeq) continue;
+              const absorbed = absorbPart(cur, msg);
+              for (const whole of absorbed.messages) {
+                await acknowledge(deps.client(), cur, whole);
+                const name = cur.peers[whole.from_peer]?.name ?? "a room member";
+                const { resumeIds } = applyIncoming(cur, whole);
+                delivered.push(formatPush(whole, { mode: cur.mode, partnerName: name, resumeIds }).content);
+              }
+              mutate((st) => absorbed.messages.reduce((acc, whole) => applyIncoming(acc, whole).state, absorbPart(st, msg).state));
+            }
+          } finally {
+            if (dlock.owned) dlock.release();
+          }
         }
         if (delivered.length > 0) {
           lines.push(`${delivered.length} message(s) had arrived but were never shown in this session. Here they are now:`);
@@ -21811,7 +21868,7 @@ Question sent to ${who}.` + sayWhatYouSent(who, `what you asked ${who}.`);
         }
         const now = Date.now();
         if (openQuestions.size > 0) {
-          const qs = await deps.client().questions(state.featureId);
+          const qs = await deps.client().questions();
           const stillOpen = new Set(
             qs.filter(
               (q) => typeof q === "object" && q !== null && "question_id" in q && "status" in q && q.status === "open"
@@ -21944,31 +22001,59 @@ function startChannel(deps) {
     return run;
   };
   const handleMessage = async (msg) => {
+    const pairingId = deps.getState().pairingId;
     if (msg.seq <= deps.getState().lastSeenSeq) {
       return;
     }
     try {
       const me = await deps.client.me();
       const relayMode = me.peer?.mode;
-      if (relayMode && relayMode !== deps.getState().mode) {
+      if (relayMode && relayMode !== deps.getState().mode && deps.getState().pairingId === pairingId) {
         update((s) => ({ ...s, mode: relayMode }));
       }
     } catch {
     }
-    const absorbed = absorbPart(deps.getState(), msg);
+    const now = Date.now();
+    const mode = deps.getState().mode;
+    const sameRoom = () => deps.getState().pairingId === pairingId;
+    const withMode = (s, whole) => ({
+      ...applyIncoming({ ...s, mode }, whole, now).state,
+      mode: s.mode
+    });
+    const absorbed = absorbPart(deps.getState(), msg, now);
     if (absorbed.messages.length === 0) {
-      update((s) => absorbPart(s, msg).state);
+      update((s) => s.pairingId === pairingId ? absorbPart(s, msg, now).state : s);
       return;
     }
     for (const whole of absorbed.messages) {
-      await acknowledge(deps.client, deps.getState(), whole);
+      if (!sameRoom()) return;
+      await acknowledge(deps.client, { ...deps.getState(), mode }, whole);
       const before = deps.getState();
+      if (before.pairingId !== pairingId) return;
       const partnerName = before.peers[whole.from_peer]?.name ?? "a room member";
-      const { resumeIds } = applyIncoming(before, whole);
-      const formatted = formatPush(whole, { mode: before.mode, partnerName, resumeIds });
+      const { resumeIds } = applyIncoming({ ...before, mode }, whole, now);
+      const formatted = formatPush(whole, { mode, partnerName, resumeIds });
       await deps.push(formatted);
     }
-    update((s) => absorbed.messages.reduce((st, whole) => applyIncoming(st, whole).state, absorbPart(s, msg).state));
+    update(
+      (s) => s.pairingId === pairingId ? absorbed.messages.reduce((st, whole) => withMode(st, whole), absorbPart(s, msg, now).state) : s
+    );
+  };
+  const flushStale = async () => {
+    const pairingId = deps.getState().pairingId;
+    const flushed = flushExpired(deps.getState());
+    for (const whole of flushed.messages) {
+      const st = deps.getState();
+      if (st.pairingId !== pairingId) return;
+      await acknowledge(deps.client, st, whole);
+      const partnerName = st.peers[whole.from_peer]?.name ?? "a room member";
+      await deps.push(formatPush(whole, { mode: st.mode, partnerName }));
+    }
+    if (flushed.messages.length > 0) {
+      update(
+        (s) => s.pairingId === pairingId ? flushed.messages.reduce((st, whole) => applyIncoming(st, whole).state, flushExpired(s).state) : s
+      );
+    }
   };
   const backfill = async () => {
     try {
@@ -22007,21 +22092,32 @@ function startChannel(deps) {
       return { ...s, peers: rest };
     });
   };
+  const scheduleFlush = () => {
+    queue = queue.then(flushStale).catch((err) => {
+      console.error("[channel] failed to flush incomplete messages", err);
+    });
+  };
+  const flushTimer = setInterval(scheduleFlush, 5 * 60 * 1e3);
+  flushTimer.unref?.();
   const onOpen = () => {
+    const pairingId = deps.getState().pairingId;
     void deps.client.me().then((me) => {
       const peers = {};
       for (const p of me.peers) {
         peers[p.id] = { name: p.name, role: p.role };
       }
-      update((current) => ({ ...current, peers, mode: me.peer?.mode ?? current.mode }));
+      update(
+        (current) => current.pairingId === pairingId ? { ...current, peers, mode: me.peer?.mode ?? current.mode } : current
+      );
     }).catch(() => {
     }).finally(() => {
-      void backfill();
+      void backfill().then(scheduleFlush);
     });
   };
   const handle = deps.client.stream(deps.getState().lastSeenSeq, onMessage, onUnpaired, onPaired, onLeft, onOpen);
   return {
     stop() {
+      clearInterval(flushTimer);
       handle.close();
     }
   };

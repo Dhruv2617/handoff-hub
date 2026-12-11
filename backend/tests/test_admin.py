@@ -50,17 +50,16 @@ def test_admin_delete_pairing_404s_for_an_unknown_id(admin_client):
     assert resp.json() == {"error": "pairing_not_found"}
 
 
-def test_admin_remove_peer_demotes_a_full_pairing_back_to_pending(admin_client):
+def test_admin_remove_peer_from_a_pair_closes_it_like_unpair(admin_client):
     pairing = _paired(admin_client)
     resp = admin_client.delete(
         f"/v1/admin/peers/{pairing['m_peer_id']}", headers=admin_auth()
     )
     assert resp.status_code == 204
 
-    # D's own token still works -- only M was excluded.
+    # One member left: the room closes, exactly as when a member unpairs.
     me = admin_client.get("/v1/me", headers={"Authorization": f"Bearer {pairing['d_token']}"})
-    assert me.status_code == 200
-    assert me.json()["partner"] is None
+    assert me.status_code == 401
 
 
 def test_admin_remove_last_peer_deletes_the_whole_pairing(admin_client):

@@ -337,10 +337,20 @@ describe('poll-wake.ts', () => {
         { cwd },
         { HANDOFF_HUB_NO_CHANNEL: '1', HANDOFF_HUB_POLL_TIMEOUT_SECONDS: '600' }
       );
-      expect(result.status).toBe(0);
+      // Still paired locally, so the room was closed from the other side:
+      // tell Claude once, then stay quiet on later turns.
+      expect(result.status).toBe(2);
+      expect(result.stderr).toContain('this room is closed');
       expect(Date.now() - started).toBeLessThan(15000);
       expect(calls).toBeLessThanOrEqual(2); // roster refresh + one wait
       expect(readFileSync(path.join(HOME_DIR, 'poll-wake.log'), 'utf8')).toContain('stop: relay rejected the pairing (401)');
+      const again = await runHookExpectCode(
+        'poll-wake.ts',
+        { cwd },
+        { HANDOFF_HUB_NO_CHANNEL: '1', HANDOFF_HUB_POLL_TIMEOUT_SECONDS: '600' }
+      );
+      expect(again.status).toBe(0);
+      expect(again.stderr).toBe('');
     } finally {
       server.close();
     }
@@ -476,6 +486,106 @@ describe('poll-wake.ts', () => {
       } finally {
         serverLock.release();
       }
+    } finally {
+      relay.close();
+    }
+  });
+});
+
+describe('prompt-deliver.ts', () => {
+  test('delivers a message that arrived while nothing listened, as prompt context', async () => {
+    const relay = await startFakeRelay(() => [
+      baseMessage({ msg_id: 'M-LATE', type: 'update', text: 'sent while you were idle', seq: 4 }),
+    ]);
+    try {
+      const cwd = newCwd();
+      saveState(cwd, baseState({ relayUrl: relay.url, lastSeenSeq: 3, channelSupported: false }));
+      const result = await runHookExpectCode('prompt-deliver.ts', { cwd, prompt: 'hi' }, { HANDOFF_HUB_NO_CHANNEL: undefined });
+      expect(result.status).toBe(0);
+      const out = JSON.parse(result.stdout);
+      expect(out.hookSpecificOutput.hookEventName).toBe('UserPromptSubmit');
+      expect(out.hookSpecificOutput.additionalContext).toContain('sent while you were idle');
+      expect(loadState(cwd)!.lastSeenSeq).toBe(4);
+      // A second prompt does not show it again.
+      const again = await runHookExpectCode('prompt-deliver.ts', { cwd, prompt: 'hi' }, { HANDOFF_HUB_NO_CHANNEL: undefined });
+      expect(again.stdout).toBe('');
+    } finally {
+      relay.close();
+    }
+  });
+
+  test('stays out of the way when the channel delivers live', async () => {
+    let calls = 0;
+    const relay = await startFakeRelay(() => {
+      calls++;
+      return [baseMessage({ msg_id: 'M-CH', type: 'update', text: 'x', seq: 1 })];
+    });
+    try {
+      const cwd = newCwd();
+      saveState(cwd, baseState({ relayUrl: relay.url, lastSeenSeq: 0, channelSupported: true }));
+      const result = await runHookExpectCode('prompt-deliver.ts', { cwd, prompt: 'hi' }, { HANDOFF_HUB_NO_CHANNEL: undefined });
+      expect(result.stdout).toBe('');
+      expect(calls).toBe(0);
+    } finally {
+      relay.close();
+    }
+  });
+});
+
+describe('poll-wake.ts long output', () => {
+  test('hands a message far over the hook output cap to Claude in full, via a file', async () => {
+    const big = 'x'.repeat(30000) + ' MIDDLE ' + 'y'.repeat(30000) + ' THE-END';
+    const relay = await startFakeRelay(() => [
+      baseMessage({ msg_id: 'M-B1', type: 'update', text: big, seq: 1 }),
+      baseMessage({ msg_id: 'M-B2', type: 'update', text: big.replace('THE-END', 'REAL-END'), seq: 2 }),
+    ]);
+    try {
+      const cwd = newCwd();
+      saveState(cwd, baseState({ relayUrl: relay.url, lastSeenSeq: 0 }));
+      const result = await runHookExpectCode(
+        'poll-wake.ts',
+        { cwd },
+        { HANDOFF_HUB_NO_CHANNEL: '1', HANDOFF_HUB_POLL_TIMEOUT_SECONDS: '5' }
+      );
+      // Claude Code caps hook output at 10,000 characters: the full text goes
+      // to a private file that Claude is told to read, and stderr stays small.
+      expect(result.status).toBe(2);
+      expect(result.stderr.length).toBeLessThan(10000);
+      const file = /saved in (\S+\.md)\./.exec(result.stderr)![1]!;
+      const saved = readFileSync(file, 'utf8');
+      expect(saved).toContain('MIDDLE');
+      expect(saved).toContain('REAL-END');
+      // ... and reading that file is pre-approved, other paths are not.
+      const allow = await runHookExpectCode('inbox-read-allow.ts', { cwd, tool_name: 'Read', tool_input: { file_path: file } });
+      expect(JSON.parse(allow.stdout).hookSpecificOutput.permissionDecision).toBe('allow');
+      const other = await runHookExpectCode('inbox-read-allow.ts', { cwd, tool_name: 'Read', tool_input: { file_path: path.join(cwd, 'x.md') } });
+      expect(other.stdout).toBe('');
+    } finally {
+      relay.close();
+    }
+  });
+});
+
+describe('poll-wake.ts split messages', () => {
+  test('keeps polling after only the first part of a long message arrived', async () => {
+    let n = 0;
+    const relay = await startFakeRelay(() => {
+      n++;
+      // roster refresh, then part 1 alone, then part 2
+      if (n <= 2) return n === 1 ? {} : [baseMessage({ msg_id: 'M-P1', type: 'handoff', text: '[hh-part GROUPID0001 1/2]\nfirst half ', seq: 1 })];
+      return [baseMessage({ msg_id: 'M-P2', type: 'update', text: '[hh-part GROUPID0001 2/2]\nsecond half', seq: 2 })];
+    });
+    try {
+      const cwd = newCwd();
+      saveState(cwd, baseState({ relayUrl: relay.url, lastSeenSeq: 0 }));
+      const result = await runHookExpectCode(
+        'poll-wake.ts',
+        { cwd },
+        { HANDOFF_HUB_NO_CHANNEL: '1', HANDOFF_HUB_POLL_TIMEOUT_SECONDS: '10' }
+      );
+      expect(result.status).toBe(2);
+      expect(result.stderr).toContain('first half');
+      expect(result.stderr).toContain('second half');
     } finally {
       relay.close();
     }
