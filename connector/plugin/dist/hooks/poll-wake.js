@@ -712,7 +712,9 @@ async function main() {
   log(sessionId, "lock acquired");
   try {
     const timeoutSeconds = Number(process.env.HANDOFF_HUB_POLL_TIMEOUT_SECONDS ?? "3600") || 3600;
-    const client = new RelayClient(state.relayUrl, state.peerToken);
+    let client = new RelayClient(state.relayUrl, state.peerToken);
+    let token = state.peerToken;
+    let relayUrl = state.relayUrl;
     try {
       const me = await client.me();
       const fresh = loadState(cwd, sessionId) ?? state;
@@ -725,14 +727,36 @@ async function main() {
     }
     const deadline = Date.now() + timeoutSeconds * 1e3;
     let messages = [];
+    let backoff = 2e3;
     while (messages.length === 0 && Date.now() < deadline) {
+      const now = loadState(cwd, sessionId);
+      if (!now || !now.pairingId) {
+        log(sessionId, "stop: session unpaired");
+        return;
+      }
+      if (now.peerToken !== token || now.relayUrl !== relayUrl) {
+        log(sessionId, "pairing changed: following the new room");
+        client = new RelayClient(now.relayUrl, now.peerToken);
+        token = now.peerToken;
+        relayUrl = now.relayUrl;
+        backoff = 2e3;
+      }
       const chunk = Math.max(1, Math.min(60, Math.ceil((deadline - Date.now()) / 1e3)));
-      const afterSeq = (loadState(cwd, sessionId) ?? state).lastSeenSeq;
       try {
-        messages = await client.wait(afterSeq, chunk);
+        messages = await client.wait(now.lastSeenSeq, chunk);
+        backoff = 2e3;
       } catch (e) {
+        if (e instanceof RelayError && (e.status === 401 || e.status === 404)) {
+          const after = loadState(cwd, sessionId);
+          if (!after || !after.pairingId || after.peerToken === token) {
+            log(sessionId, `stop: relay rejected the pairing (${e.status})`);
+            return;
+          }
+          continue;
+        }
         log(sessionId, `wait failed: ${e instanceof Error ? e.message : String(e)}`);
-        await sleep(2e3);
+        await sleep(Math.min(backoff, Math.max(0, deadline - Date.now())));
+        backoff = Math.min(backoff * 2, 3e4);
       }
     }
     if (messages.length === 0) {

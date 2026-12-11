@@ -319,6 +319,68 @@ describe('poll-wake.ts', () => {
     }
   });
 
+  test('stops at once (no retry loop) when the relay rejects the token', async () => {
+    let calls = 0;
+    const server = http.createServer((req, res) => {
+      calls++;
+      res.writeHead(401, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ error: 'unauthorized' }));
+    });
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', () => r()));
+    const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    try {
+      const cwd = newCwd();
+      saveState(cwd, baseState({ relayUrl: url, lastSeenSeq: 0 }));
+      const started = Date.now();
+      const result = await runHookExpectCode(
+        'poll-wake.ts',
+        { cwd },
+        { HANDOFF_HUB_NO_CHANNEL: '1', HANDOFF_HUB_POLL_TIMEOUT_SECONDS: '600' }
+      );
+      expect(result.status).toBe(0);
+      expect(Date.now() - started).toBeLessThan(15000);
+      expect(calls).toBeLessThanOrEqual(2); // roster refresh + one wait
+      expect(readFileSync(path.join(HOME_DIR, 'poll-wake.log'), 'utf8')).toContain('stop: relay rejected the pairing (401)');
+    } finally {
+      server.close();
+    }
+  });
+
+  test('follows a re-pair made while it polls instead of polling the old room', async () => {
+    const cwd = newCwd();
+    const server = http.createServer((req, res) => {
+      const auth = req.headers['authorization'] ?? '';
+      if (auth === 'Bearer new-tok') {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify(req.url?.startsWith('/v1/messages/wait')
+          ? [baseMessage({ msg_id: 'M-NEW', type: 'update', text: 'from the new room', seq: 1 })]
+          : {}));
+        return;
+      }
+      // Old token: the user unpaired and joined a new room meanwhile.
+      if (req.url?.startsWith('/v1/messages/wait')) {
+        saveState(cwd, { ...loadState(cwd)!, peerToken: 'new-tok', pairingId: 'p2', lastSeenSeq: 0 });
+      }
+      res.writeHead(401, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ error: 'unauthorized' }));
+    });
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', () => r()));
+    const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    try {
+      saveState(cwd, baseState({ relayUrl: url, lastSeenSeq: 0, peerToken: 'old-tok' }));
+      const result = await runHookExpectCode(
+        'poll-wake.ts',
+        { cwd },
+        { HANDOFF_HUB_NO_CHANNEL: '1', HANDOFF_HUB_POLL_TIMEOUT_SECONDS: '30' }
+      );
+      expect(result.status).toBe(2);
+      expect(result.stderr).toContain('from the new room');
+      expect(readFileSync(path.join(HOME_DIR, 'poll-wake.log'), 'utf8')).toContain('pairing changed: following the new room');
+    } finally {
+      server.close();
+    }
+  });
+
   test('exits 0 on timeout', async () => {
     const relay = await startFakeRelay(() => []);
     try {

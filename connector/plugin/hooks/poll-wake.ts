@@ -14,7 +14,7 @@
 import { appendFileSync, mkdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { loadState, saveState, acquireLock, homeDir, stateFile, resolveHookSessionId } from '../../src/state.js';
-import { RelayClient } from '../../src/relay-client.js';
+import { RelayClient, RelayError } from '../../src/relay-client.js';
 import { formatPush } from '../../src/format.js';
 import { absorbPart, acknowledge, applyIncoming } from '../../src/incoming.js';
 
@@ -105,7 +105,9 @@ async function main(): Promise<void> {
   log(sessionId, 'lock acquired');
   try {
     const timeoutSeconds = Number(process.env.HANDOFF_HUB_POLL_TIMEOUT_SECONDS ?? '3600') || 3600;
-    const client = new RelayClient(state.relayUrl, state.peerToken);
+    let client = new RelayClient(state.relayUrl, state.peerToken);
+    let token = state.peerToken;
+    let relayUrl = state.relayUrl;
     // Refresh the roster first (the fallback path has no event stream to keep
     // it current); a failure just leaves the saved roster as it was.
     try {
@@ -124,14 +126,41 @@ async function main(): Promise<void> {
     // end the hook silently, leaving nothing listening until the next turn.
     const deadline = Date.now() + timeoutSeconds * 1000;
     let messages: Awaited<ReturnType<typeof client.wait>> = [];
+    let backoff = 2000;
     while (messages.length === 0 && Date.now() < deadline) {
+      // Follow the session's current pairing. An unpair or re-pair while this
+      // poll runs must not leave it polling the old room with a dead token:
+      // it holds the poll lock, so the poll for the new room would never run.
+      const now = loadState(cwd, sessionId);
+      if (!now || !now.pairingId) {
+        log(sessionId, 'stop: session unpaired');
+        return;
+      }
+      if (now.peerToken !== token || now.relayUrl !== relayUrl) {
+        log(sessionId, 'pairing changed: following the new room');
+        client = new RelayClient(now.relayUrl, now.peerToken);
+        token = now.peerToken;
+        relayUrl = now.relayUrl;
+        backoff = 2000;
+      }
       const chunk = Math.max(1, Math.min(60, Math.ceil((deadline - Date.now()) / 1000)));
-      const afterSeq = (loadState(cwd, sessionId) ?? state).lastSeenSeq;
       try {
-        messages = await client.wait(afterSeq, chunk);
+        messages = await client.wait(now.lastSeenSeq, chunk);
+        backoff = 2000;
       } catch (e) {
+        if (e instanceof RelayError && (e.status === 401 || e.status === 404)) {
+          // The relay no longer knows this token. Retrying cannot help; a
+          // re-pair saved meanwhile is picked up on the next loop.
+          const after = loadState(cwd, sessionId);
+          if (!after || !after.pairingId || after.peerToken === token) {
+            log(sessionId, `stop: relay rejected the pairing (${e.status})`);
+            return;
+          }
+          continue;
+        }
         log(sessionId, `wait failed: ${e instanceof Error ? e.message : String(e)}`);
-        await sleep(2000);
+        await sleep(Math.min(backoff, Math.max(0, deadline - Date.now())));
+        backoff = Math.min(backoff * 2, 30000);
       }
     }
 
