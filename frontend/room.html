@@ -240,7 +240,7 @@
   function renderFeed() {
     var f = el('feed');
     f.textContent = '';
-    messages.slice(0, 30).forEach(function (m) {
+    L.joinParts(messages).slice(0, 30).forEach(function (m) {
       var d = document.createElement('div'); d.className = 'feed-item';
       var meta = document.createElement('div'); meta.className = 'meta';
       var mineIn = me && (m.to_peer === me.peer_id || m.to_peer === '*') && m.from_peer !== me.peer_id;
@@ -289,10 +289,18 @@
   // ---------- data ----------
   function refreshState() {
     return fetch('/api/room/' + encodeURIComponent(pairingId) + '/state', { headers: viewHeaders() })
-      .then(function (r) { return r.json(); }).then(function (s) {
+      .then(function (r) {
+        if (r.status === 403) { el('conn').textContent = 'access revoked or room deleted'; el('conn').className = 'pill'; return null; }
+        return r.json();
+      }).then(function (s) {
       if (!s || !s.peers) return;
       var mine = s.peers;
-      if (mine.length && mine.length !== peers.length) { peers = mine; renderSeats(); }
+      // Who is listening, from the relay's last_seen stamps (refreshed every 20 s).
+      var nextOnline = {};
+      mine.forEach(function (p) { if (p.online) nextOnline[p.id] = true; });
+      var changed = JSON.stringify(nextOnline) !== JSON.stringify(online);
+      online = nextOnline;
+      if (mine.length && (mine.length !== peers.length || changed)) { peers = mine; renderSeats(); }
       messages = s.messages || [];
       renderFeed();
       var top = messages.reduce(function (a, m) { return Math.max(a, m.seq); }, 0);
@@ -302,7 +310,11 @@
   function connect(relayUrl) {
     var es = new EventSource(relayUrl.replace(/\/+$/, '') + '/v1/rooms/' + encodeURIComponent(pairingId) + '/stream?as=' + encodeURIComponent(viewToken));
     es.onopen = function () { el('conn').textContent = 'live'; el('conn').className = 'pill live'; };
-    es.onerror = function () { el('conn').textContent = 'reconnecting…'; el('conn').className = 'pill'; };
+    es.onerror = function () {
+      // readyState 2: the browser gave up (e.g. 403 after removal), it will not retry.
+      el('conn').textContent = es.readyState === 2 ? 'disconnected (room closed or access revoked)' : 'reconnecting…';
+      el('conn').className = 'pill';
+    };
     es.addEventListener('roster', function (e) {
       var d = JSON.parse(e.data);
       peers = d.peers; online = {};
@@ -315,7 +327,7 @@
     });
     es.addEventListener('message', function (e) {
       var m = JSON.parse(e.data);
-      if (m.seq > seenSeq) seenSeq = m.seq;
+      if (m.seq > seenSeq) { seenSeq = m.seq; animateMessage(m); }
       refreshState();
     });
   }

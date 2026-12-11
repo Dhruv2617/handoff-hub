@@ -464,8 +464,8 @@ describe('tools: interleaving, pairing guard, limits', () => {
 
   test('pair_create and pair_join refuse when state exists', async () => {
     const h = setup();
-    expect(await h.call('pair_create', {})).toContain('/unpair');
-    expect(await h.call('pair_join', { code: 'X' })).toContain('/unpair');
+    expect(await h.call('pair_create', {})).toContain('/handoff-hub:unpair');
+    expect(await h.call('pair_join', { code: 'X' })).toContain('/handoff-hub:unpair');
     expect(h.client.createPairing).not.toHaveBeenCalled();
   });
 

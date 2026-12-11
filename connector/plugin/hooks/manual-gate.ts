@@ -2,7 +2,7 @@
 // PreToolUse hook for accept_message: in manual mode, ask the user to
 // confirm before the pending message is accepted and revealed; in auto
 // mode, allow it straight through.
-import { loadState } from '../../src/state.js';
+import { loadState, resolveHookSessionId } from '../../src/state.js';
 
 function readStdin(): Promise<string> {
   return new Promise((resolve) => {
@@ -38,7 +38,7 @@ async function main(): Promise<void> {
   const cwd = input.cwd;
   const msgId = input.tool_input?.msg_id;
 
-  const state = cwd ? loadState(cwd, input.session_id) : null;
+  const state = cwd ? loadState(cwd, resolveHookSessionId(cwd, input.session_id)) : null;
   const pendingMsg = state && msgId ? state.pending[msgId] : undefined;
   const type = pendingMsg?.type ?? 'message';
   const questionId = pendingMsg?.question_id ?? msgId ?? 'unknown';

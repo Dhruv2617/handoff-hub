@@ -164,3 +164,9 @@ def is_online(peer_id: str) -> bool:
         return True
     ended = _last_wait_end.get(peer_id)
     return ended is not None and time.monotonic() - ended < WAIT_GRACE_SECONDS
+
+
+def online_peer_ids() -> set[str]:
+    """Every peer currently counted online by is_online()."""
+    candidates = set(_open_streams) | set(_open_waits) | set(_last_wait_end)
+    return {pid for pid in candidates if is_online(pid)}

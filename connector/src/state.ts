@@ -182,7 +182,44 @@ export function resolveHookSessionId(cwd: string, sessionId?: string): string | 
       return `p${pid}`;
     }
   }
+  // The hook's session id can differ from the one the MCP server keyed its
+  // state by (e.g. after /clear the host starts a new session id while the
+  // same MCP server keeps running). The server leaves a pointer keyed by the
+  // Claude process both share.
+  for (const pid of candidates) {
+    const pointed = readSessionPointer(pid);
+    if (pointed && existsSync(stateFile(cwd, pointed))) {
+      return pointed;
+    }
+  }
   return sessionId;
+}
+
+function pointerFile(claudePid: number): string {
+  return path.join(sessionsDir(), `pid-${claudePid}.session`);
+}
+
+/** Called by the MCP server: map its Claude process to the session id it uses. */
+export function writeSessionPointer(claudePid: number, sessionId: string): void {
+  try {
+    mkdirSync(sessionsDir(), { recursive: true, mode: 0o700 });
+    writeFileSync(pointerFile(claudePid), sessionId, { mode: 0o600 });
+  } catch {
+    // best-effort: hooks fall back to their own session id
+  }
+}
+
+function readSessionPointer(claudePid: number): string | null {
+  try {
+    process.kill(claudePid, 0); // a pointer for a dead process (pid reuse) is stale
+  } catch {
+    return null;
+  }
+  try {
+    return readFileSync(pointerFile(claudePid), 'utf8').trim() || null;
+  } catch {
+    return null;
+  }
 }
 
 function legacyStateFile(cwd: string): string {
@@ -408,6 +445,9 @@ export function pruneSessions(now: number = Date.now()): void {
           if (now - mtime > HOUR_MS) safeUnlink(file);
         } else if (name.endsWith('.lock')) {
           const pid = parseInt(readFileSync(file, 'utf8').trim(), 10);
+          if (Number.isNaN(pid) || !isAlive(pid)) safeUnlink(file);
+        } else if (name.endsWith('.session')) {
+          const pid = parseInt(name.slice('pid-'.length), 10);
           if (Number.isNaN(pid) || !isAlive(pid)) safeUnlink(file);
         } else if (name.endsWith('.json')) {
           if (existsSync(`${file}.lock`) && isLockLive(`${file}.lock`)) continue;

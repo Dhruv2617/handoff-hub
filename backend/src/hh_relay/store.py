@@ -247,6 +247,16 @@ class Store:
                 self.db.execute("UPDATE pairings SET status = 'closed' WHERE id = ?", (pairing_id,))
         return True
 
+    def touch_last_seen(self, peer_ids: set[str]) -> None:
+        """Record that these peers are listening now (read by the viewer)."""
+        if not peer_ids:
+            return
+        now = self.now()
+        with self.db:
+            self.db.executemany(
+                "UPDATE peers SET last_seen = ? WHERE id = ?", [(now, pid) for pid in peer_ids]
+            )
+
     def pairing_id_of_peer(self, peer_id: str) -> str | None:
         row = self.db.execute("SELECT pairing_id FROM peers WHERE id = ?", (peer_id,)).fetchone()
         return row["pairing_id"] if row is not None else None

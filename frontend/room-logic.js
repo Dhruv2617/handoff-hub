@@ -56,5 +56,44 @@
     return label;
   }
 
-  return { seatLayout: seatLayout, bubblePath: bubblePath, describeMessage: describeMessage };
+  // Long messages travel as parts whose text starts with "[hh-part <group> i/n]\n"
+// (see connector/src/chunk.ts). Show each group as ONE feed item: the part that
+// carries the real type (part 1, or the last part for a 'done'), all bodies
+// joined in order, newest seq. Input and output are newest-first.
+var PART_RE = /^\[hh-part ([A-Za-z0-9]{10,40}) (\d{1,4})\/(\d{1,4})\]\n/;
+function joinParts(messages) {
+  var groups = {};
+  var out = [];
+  messages.forEach(function (m) {
+    var hit = PART_RE.exec(m.text || '');
+    if (!hit) { out.push(m); return; }
+    var key = m.from_peer + ':' + hit[1];
+    var g = groups[key];
+    if (!g) {
+      g = groups[key] = { total: +hit[3], parts: {}, msgs: [], item: null };
+      g.item = {};
+      out.push(g.item);
+    }
+    g.parts[+hit[2]] = (m.text || '').slice(hit[0].length);
+    g.msgs.push(m);
+  });
+  Object.keys(groups).forEach(function (key) {
+    var g = groups[key];
+    var carrier = g.msgs.filter(function (m) { return m.type !== 'update'; })[0] || g.msgs[g.msgs.length - 1];
+    var text = '';
+    var missing = 0;
+    for (var i = 1; i <= g.total; i++) {
+      if (g.parts[i] === undefined) missing++; else text += g.parts[i];
+    }
+    if (missing) text += '\n\n[' + missing + ' of ' + g.total + ' parts not arrived yet]';
+    var top = g.msgs.reduce(function (a, m) { return Math.max(a, m.seq); }, 0);
+    var item = g.item;
+    Object.keys(carrier).forEach(function (k) { item[k] = carrier[k]; });
+    item.text = text;
+    item.seq = top;
+  });
+  return out;
+}
+
+return { joinParts: joinParts, seatLayout: seatLayout, bubblePath: bubblePath, describeMessage: describeMessage };
 });

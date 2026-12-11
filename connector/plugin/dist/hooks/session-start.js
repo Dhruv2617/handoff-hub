@@ -82,7 +82,28 @@ function resolveHookSessionId(cwd, sessionId) {
       return `p${pid}`;
     }
   }
+  for (const pid of candidates) {
+    const pointed = readSessionPointer(pid);
+    if (pointed && (0, import_node_fs.existsSync)(stateFile(cwd, pointed))) {
+      return pointed;
+    }
+  }
   return sessionId;
+}
+function pointerFile(claudePid) {
+  return import_node_path.default.join(sessionsDir(), `pid-${claudePid}.session`);
+}
+function readSessionPointer(claudePid) {
+  try {
+    process.kill(claudePid, 0);
+  } catch {
+    return null;
+  }
+  try {
+    return (0, import_node_fs.readFileSync)(pointerFile(claudePid), "utf8").trim() || null;
+  } catch {
+    return null;
+  }
 }
 function legacyStateFile(cwd) {
   return stateFile(cwd);

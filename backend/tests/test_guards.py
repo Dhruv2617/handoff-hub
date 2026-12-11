@@ -46,6 +46,18 @@ def test_env_secret_variants():
     assert find_secrets("notes\r\nAPI_KEY=abcd1234efgh5678\r\nmore") == ["env_secret"]
 
 
+def test_real_secrets_without_digits_are_still_caught():
+    for text in [
+        "PASSWORD=correcthorsebatterystaple",
+        "JWT_SECRET=my-very-long-secret-string",
+        "DB_PASSWORD=P@ssw0rd!2024xyz",
+        '"apiKey": "abc123def456ghi789jkl",',
+        'const API_KEY = "abc123def456ghi789";',
+        "API_KEY=abcd1234efgh5678 # prod",
+    ]:
+        assert find_secrets(text) == ["env_secret"], text
+
+
 def test_code_that_names_a_key_is_not_flagged():
     # Handoffs quote code; naming a key is not leaking one.
     for text in [
@@ -56,6 +68,10 @@ def test_code_that_names_a_key_is_not_flagged():
         'KEY_PREFIX = "handoff-hub-"',
         'SECRET_KEY = os.environ["SECRET_KEY"]',
         "task-sk-abcdefghijklmnopqrstuvwxyz",
+        'TOKEN_URL = "https://oauth2.googleapis.com/token"',
+        "apiKey: config.openai.apiKey,",
+        "API_KEY=$OPENAI_API_KEY",
+        'SECRET="${SECRET_FROM_VAULT}"',
     ]:
         assert find_secrets(text) == [], text
 

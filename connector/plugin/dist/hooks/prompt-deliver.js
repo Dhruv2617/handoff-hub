@@ -86,7 +86,28 @@ function resolveHookSessionId(cwd, sessionId) {
       return `p${pid}`;
     }
   }
+  for (const pid of candidates) {
+    const pointed = readSessionPointer(pid);
+    if (pointed && (0, import_node_fs.existsSync)(stateFile(cwd, pointed))) {
+      return pointed;
+    }
+  }
   return sessionId;
+}
+function pointerFile(claudePid) {
+  return import_node_path.default.join(sessionsDir(), `pid-${claudePid}.session`);
+}
+function readSessionPointer(claudePid) {
+  try {
+    process.kill(claudePid, 0);
+  } catch {
+    return null;
+  }
+  try {
+    return (0, import_node_fs.readFileSync)(pointerFile(claudePid), "utf8").trim() || null;
+  } catch {
+    return null;
+  }
 }
 function legacyStateFile(cwd) {
   return stateFile(cwd);
@@ -675,14 +696,22 @@ function flushExpired(state, now = Date.now()) {
 // src/deliver.ts
 var sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 async function deliverMessages(cwd, sessionId, client, messages, log2 = () => {
-}) {
+}, deadline = Infinity, expectToken) {
   const result = { lastSeq: 0, texts: [] };
   const peek = loadState(cwd, sessionId);
   if (messages.length === 0 && flushExpired(peek ?? {}).messages.length === 0) {
     return result;
   }
+  const timeLeft = () => deadline - Date.now();
+  const ack = (state, whole) => {
+    if (deadline === Infinity) return acknowledge(client, state, whole);
+    return Promise.race([
+      acknowledge(client, state, whole),
+      new Promise((_, reject) => setTimeout(() => reject(new Error("ack_timeout")), Math.max(0, timeLeft())).unref())
+    ]);
+  };
   let lock = acquireLock(cwd, "deliver", sessionId);
-  for (let i = 0; !lock.owned && i < 100; i++) {
+  for (let i = 0; !lock.owned && i < 100 && timeLeft() > 0; i++) {
     await sleep(100);
     lock = acquireLock(cwd, "deliver", sessionId);
   }
@@ -691,14 +720,15 @@ async function deliverMessages(cwd, sessionId, client, messages, log2 = () => {
     return result;
   }
   try {
+    const sameRoom = (st) => Boolean(st && st.pairingId && (expectToken === void 0 || st.peerToken === expectToken));
     const start = loadState(cwd, sessionId);
-    if (start && start.pairingId) {
+    if (sameRoom(start)) {
       const flushed = flushExpired(start);
       const texts = [];
       let ok = true;
       for (const whole of flushed.messages) {
         try {
-          await acknowledge(client, start, whole);
+          await ack(start, whole);
         } catch (e) {
           log2(`acknowledge failed for incomplete ${whole.msg_id}: ${e instanceof Error ? e.message : String(e)}`);
           ok = false;
@@ -707,8 +737,8 @@ async function deliverMessages(cwd, sessionId, client, messages, log2 = () => {
         const partnerName = start.peers[whole.from_peer]?.name ?? "a room member";
         texts.push(formatPush(whole, { mode: start.mode, partnerName }).content);
       }
-      if (ok && flushed.messages.length > 0) {
-        const fresh = loadState(cwd, sessionId) ?? start;
+      const fresh = loadState(cwd, sessionId);
+      if (ok && flushed.messages.length > 0 && sameRoom(fresh) && fresh.pairingId === start.pairingId) {
         saveState(
           cwd,
           flushed.messages.reduce((st, whole) => applyIncoming(st, whole).state, flushExpired(fresh).state),
@@ -718,9 +748,13 @@ async function deliverMessages(cwd, sessionId, client, messages, log2 = () => {
       }
     }
     for (const msg of [...messages].sort((a, b) => a.seq - b.seq)) {
+      if (timeLeft() <= 0) {
+        result.error = "out of time; the rest stays for the next delivery";
+        break;
+      }
       const current = loadState(cwd, sessionId);
-      if (!current || !current.pairingId) {
-        result.error = "session is no longer paired";
+      if (!sameRoom(current)) {
+        result.error = "session is no longer paired to the room these messages came from";
         break;
       }
       if (msg.seq <= current.lastSeenSeq || msg.from_peer === current.peerId) {
@@ -737,7 +771,7 @@ async function deliverMessages(cwd, sessionId, client, messages, log2 = () => {
       const texts = [];
       for (const whole of absorbed.messages) {
         try {
-          await acknowledge(client, current, whole);
+          await ack(current, whole);
         } catch (e) {
           log2(`acknowledge failed for seq ${whole.seq}: ${e instanceof Error ? e.message : String(e)}`);
           failed = true;
@@ -752,7 +786,7 @@ async function deliverMessages(cwd, sessionId, client, messages, log2 = () => {
         break;
       }
       const fresh = loadState(cwd, sessionId) ?? current;
-      if (fresh.pairingId !== current.pairingId) {
+      if (fresh.pairingId !== current.pairingId || fresh.peerToken !== current.peerToken) {
         result.error = "the session re-paired during delivery";
         break;
       }
@@ -837,7 +871,9 @@ function log(sessionId, event) {
   }
 }
 var FETCH_BUDGET_MS = 4e3;
+var DELIVER_BUDGET_MS = 12e3;
 async function main() {
+  const started = Date.now();
   const input = JSON.parse(await readStdin());
   const cwd = input.cwd;
   if (!cwd) {
@@ -860,7 +896,7 @@ async function main() {
     log(sessionId, `relay did not answer within ${FETCH_BUDGET_MS} ms; skipped`);
     return;
   }
-  const result = await deliverMessages(cwd, sessionId, client, messages, (e) => log(sessionId, e));
+  const result = await deliverMessages(cwd, sessionId, client, messages, (e) => log(sessionId, e), started + DELIVER_BUDGET_MS, state.peerToken);
   if (result.error) {
     log(sessionId, `delivery stopped: ${result.error}`);
   }

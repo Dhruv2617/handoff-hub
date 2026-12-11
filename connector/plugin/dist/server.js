@@ -20944,6 +20944,16 @@ function fallbackPid(sessionId) {
   const m = sessionId ? /^p(\d+)$/.exec(sessionId) : null;
   return m ? Number(m[1]) : null;
 }
+function pointerFile(claudePid) {
+  return import_node_path.default.join(sessionsDir(), `pid-${claudePid}.session`);
+}
+function writeSessionPointer(claudePid, sessionId) {
+  try {
+    (0, import_node_fs.mkdirSync)(sessionsDir(), { recursive: true, mode: 448 });
+    (0, import_node_fs.writeFileSync)(pointerFile(claudePid), sessionId, { mode: 384 });
+  } catch {
+  }
+}
 function legacyStateFile(cwd) {
   return stateFile(cwd);
 }
@@ -21112,6 +21122,9 @@ function pruneSessions(now = Date.now()) {
           if (now - mtime > HOUR_MS) safeUnlink(file);
         } else if (name.endsWith(".lock")) {
           const pid = parseInt((0, import_node_fs.readFileSync)(file, "utf8").trim(), 10);
+          if (Number.isNaN(pid) || !isAlive(pid)) safeUnlink(file);
+        } else if (name.endsWith(".session")) {
+          const pid = parseInt(name.slice("pid-".length), 10);
           if (Number.isNaN(pid) || !isAlive(pid)) safeUnlink(file);
         } else if (name.endsWith(".json")) {
           if ((0, import_node_fs.existsSync)(`${file}.lock`) && isLockLive(`${file}.lock`)) continue;
@@ -21428,7 +21441,7 @@ var Message = external_exports.object({
 var FEATURE_ID_PATTERN = /^[A-Za-z0-9._-]+$/;
 var NOT_PAIRED = "Not paired. Run /pair first.";
 var NOT_OWNED = "Another handoff-hub process already owns this exact session. Restart this session and try again.";
-var ALREADY_PAIRED = "Already paired in this session. Run /unpair first, then pair again.";
+var ALREADY_PAIRED = "Already paired in this session. Run /handoff-hub:unpair first, then pair again.";
 var OVERDUE_MS = 30 * 60 * 1e3;
 var PartialSendError = class extends Error {
 };
@@ -21993,6 +22006,7 @@ function startChannel(deps) {
     return next;
   };
   let queue = Promise.resolve();
+  let stopped = false;
   const onMessage = (msg) => {
     const run = queue.then(() => handleMessage(msg));
     queue = run.catch((err) => {
@@ -22001,6 +22015,7 @@ function startChannel(deps) {
     return run;
   };
   const handleMessage = async (msg) => {
+    if (stopped) return;
     const pairingId = deps.getState().pairingId;
     if (msg.seq <= deps.getState().lastSeenSeq) {
       return;
@@ -22040,6 +22055,7 @@ function startChannel(deps) {
     );
   };
   const flushStale = async () => {
+    if (stopped) return;
     const pairingId = deps.getState().pairingId;
     const flushed = flushExpired(deps.getState());
     for (const whole of flushed.messages) {
@@ -22117,6 +22133,7 @@ function startChannel(deps) {
   const handle = deps.client.stream(deps.getState().lastSeenSeq, onMessage, onUnpaired, onPaired, onLeft, onOpen);
   return {
     stop() {
+      stopped = true;
       clearInterval(flushTimer);
       handle.close();
     }
@@ -22174,6 +22191,9 @@ function createServer(opts = {}) {
   const sessionId = process.env.CLAUDE_CODE_SESSION_ID || fallbackSessionId();
   pruneSessions();
   const lock = acquireLock(cwd, "main", sessionId);
+  if (lock.owned) {
+    writeSessionPointer(process.ppid, sessionId);
+  }
   let state = loadState(cwd, sessionId);
   const client = new RelayClient(state?.relayUrl ?? defaultRelayUrl(), state?.peerToken);
   const server = new Server({ name: "handoff-hub", version: "0.1.0" }, { capabilities: CAPABILITIES, instructions: INSTRUCTIONS });

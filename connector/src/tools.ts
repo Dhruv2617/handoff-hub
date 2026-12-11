@@ -43,7 +43,7 @@ const FEATURE_ID_PATTERN = /^[A-Za-z0-9._-]+$/;
 const NOT_PAIRED = 'Not paired. Run /pair first.';
 const NOT_OWNED =
   'Another handoff-hub process already owns this exact session. Restart this session and try again.';
-const ALREADY_PAIRED = 'Already paired in this session. Run /unpair first, then pair again.';
+const ALREADY_PAIRED = 'Already paired in this session. Run /handoff-hub:unpair first, then pair again.';
 const OVERDUE_MS = 30 * 60 * 1000;
 
 class PartialSendError extends Error {}

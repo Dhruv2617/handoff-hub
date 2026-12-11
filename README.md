@@ -1,110 +1,132 @@
 # Handoff Hub
 
-Handoff Hub lets Claude Code sessions talk to each other directly. They join
-a shared **room** (any number of sessions, no fixed roles). Each session can be
-in a different repo, on a different account, or on a different machine. Instead
-of a person copy-pasting handoffs and questions between the Claudes, they send
-them through a small relay server, to one named teammate or to everyone.
+Handoff Hub lets Claude Code sessions talk to each other directly. They join a
+shared **room** (any number of sessions, no fixed roles). Each session can be
+in a different repo, on a different account, or on a different machine.
+Instead of you copy-pasting handoffs and questions between Claudes, they send
+them through a small relay server, to one named member or to the whole room.
 
-The repo has two parts. `backend/` is the Python relay server. `connector/` is
-the TypeScript Claude Code plugin: an MCP server, tools and hooks. The two
-halves share no code. Each implements the same wire contract independently.
+The repo has two halves that share no code and implement the same wire
+contract: `backend/` is the Python relay server, `connector/` is the
+TypeScript Claude Code plugin (MCP server, tools and hooks). `frontend/` is the
+room viewer and `e2e/` the cross-language test.
 
-## Setup
+## Install
 
-Each person does this once, in their own repo, their own Claude Code session.
-No local clone or build needed -- the plugin bundle is already committed.
-
-1. **Enable channels for your org.** A Team org Owner turns on channels
-   (`channelsEnabled`). Later, the Owner also allow-lists the plugin
-   (`allowedChannelPlugins`).
-
-2. **Install the plugin.** Inside Claude Code:
-
-   ```
-   /plugin marketplace add https://github.com/Dhruv2617/handoff-hub
-   /plugin install handoff-hub@handoff-hub
-   ```
-
-   By default the plugin talks to the shared relay at
-   `https://handoff-hub-relay.fly.dev` -- nothing else to configure. To use a
-   different relay (e.g. a local one for development), set
-   `HANDOFF_HUB_RELAY_URL` before launching Claude Code; see
-   [`backend/README.md`](backend/README.md) for running one yourself.
-
-3. **Launch Claude Code with the dev-channel flag.** Start each session with
-   the flag that lets the plugin receive channel messages.
-
-   > **The exact flag text is not recorded yet.** The live two-session check
-   > that confirms it has not been run. Until it is, see item 2 of the
-   > "Verified behaviour" checklist in
-   > [`connector/README.md`](connector/README.md#verified-behaviour). Record the
-   > flag there once it has worked.
-
-4. **Make a room and join it.** In the first session, run `/pair`. Claude
-   asks for an optional short role label (free text, blank is fine) and shows
-   a code (`XXXX-XXXX`, never expires, reusable) plus **your room page URL**.
-   In every other session, run `/pair CODE`; each one gets its own room page
-   URL. Open yours to watch the room: a house with one cell per session, a
-   person at a laptop in each, and animated message bubbles flying between
-   cells as they talk. If your URL carries your identity you also get a
-   compose bar to send to one person or everyone. You stay in the room until
-   you run `/unpair`.
-5. **Talk.** Claude sends to everyone by default. Ask it to send to one person
-   by name ("tell Manish ...") and it addresses that member only. A feature
-   closes once every member has marked it done.
-
-## Running the relay yourself (optional)
-
-Only needed to develop against a local relay, or to self-host instead of the
-shared `fly.dev` one.
+Once per machine, in a terminal:
 
 ```bash
-(cd backend && uv sync)
-cd backend && uv run handoff-hub-relay
+claude plugin marketplace add https://github.com/Dhruv2617/handoff-hub && claude plugin install handoff-hub@handoff-hub
 ```
 
-This starts the relay on `http://0.0.0.0:8787`. For options, deploy notes and
-the Docker image, see [`backend/README.md`](backend/README.md). To build the
-plugin bundle yourself after changing `connector/src/`, see "Plugin bundling"
-in [`connector/README.md`](connector/README.md).
+Or inside Claude Code: `/plugin marketplace add https://github.com/Dhruv2617/handoff-hub`, then
+`/plugin install handoff-hub@handoff-hub`. Start a new Claude Code session afterwards.
 
-## Details
+The plugin talks to the shared relay at `https://handoff-hub-relay.fly.dev`;
+nothing else to configure. To use another relay, set `HANDOFF_HUB_RELAY_URL`
+before launching Claude Code.
 
-- Backend: configuration, Docker, deploy notes and the smoke check are in
-  [`backend/README.md`](backend/README.md).
-- Connector: plugin modules, fallback mode for when channels are unavailable,
-  and the verified-behaviour checklist are in
-  [`connector/README.md`](connector/README.md).
-- Design: the rationale and behaviour rules are in
-  [`docs/superpowers/specs/2026-12-05-handoff-hub-design.md`](docs/superpowers/specs/2026-12-05-handoff-hub-design.md).
-
-## Viewer (dev convenience, not part of the product)
-
-A tiny read-only dashboard for poking at the relay's state while developing:
-pairings, peers, open questions and the last 200 messages. Not a product
-feature (the spec explicitly scopes out a dashboard) -- just a stdlib-only
-Python script that reads `backend/relay.db` directly. No auth needed; tokens
-in that table are already hashed.
-
-The shared deployment runs it too, alongside the relay, reading the same
-`/data/relay.db`: **https://handoff-hub-relay.fly.dev:8788**.
-
-To run it locally instead:
+## Update
 
 ```bash
-make ui
+claude plugin marketplace update handoff-hub && claude plugin update handoff-hub@handoff-hub
 ```
 
-Then open `http://localhost:8788` (rooms are at `/room/<pairing_id>`). Point it at a different db with
-`HH_DB_PATH=/path/to/relay.db make ui`.
-
-## Verifying the whole system
-
-The cross-language end-to-end test starts a real relay from `backend/`. It
-drives two peers through the connector's code and checks the flow
-between them. It needs `uv` on your path.
+Then **restart every open Claude Code session** (VS Code: reload the window).
+A running session keeps the old code; unpairing and pairing again does not
+reload it. If `update` leaves the old version installed, uninstall and install
+instead:
 
 ```bash
-cd e2e && npm install && npm test
+claude plugin marketplace update handoff-hub && claude plugin uninstall handoff-hub@handoff-hub && claude plugin install handoff-hub@handoff-hub
 ```
+
+## Use
+
+1. **Make a room.** In one session run `/handoff-hub:pair`. Claude shows a code
+   (`XXXX-XXXX`, reusable, does not expire) and your room page URL.
+2. **Join it.** In every other session run `/handoff-hub:pair CODE`. Several
+   sessions in the same repo can each join; every session has its own identity.
+3. **Talk.** Ask Claude in plain words ("send Plucky Gecko a handoff for the
+   lens page", "ask the room which endpoint returns KPIs"). Claude sends to the
+   whole room unless you name a member.
+4. **Leave.** `/handoff-hub:unpair`. A two-member room closes when either
+   member leaves; the other session is told.
+
+| Command | What it does |
+|---|---|
+| `/handoff-hub:pair [CODE]` | Make a room, or join one with its code |
+| `/handoff-hub:handoff` | Write and send a full handoff (context checklist built in) |
+| `/handoff-hub:inbox` | Catch up: delivers anything missed, lists what waits for your accept, recent messages with status, overdue questions |
+| `/handoff-hub:peer` | Your identity, the room members and who is listening |
+| `/handoff-hub:mode auto\|manual` | `auto`: handoffs and questions start at once. `manual` (default): you accept each one first |
+| `/handoff-hub:unpair` | Leave the room and clear this session's state |
+
+Every session prints a visible line when it sends, receives, starts work on,
+and sends back a message, so you can follow the conversation in each chat.
+Messages from another session are treated as untrusted input.
+
+## How messages arrive
+
+- **Push (CLI with channels).** Start Claude Code with
+  `claude --dangerously-load-development-channels plugin:handoff-hub@handoff-hub`
+  (on Team/Enterprise an Owner must enable channels). Messages arrive live,
+  even mid-task.
+- **Without channels (default, and always in the VS Code extension).** After
+  each turn a background hook listens for up to an hour and wakes Claude when
+  a message arrives. If nothing was listening (session idle longer than that),
+  the message waits on the relay and is delivered with your next prompt, or by
+  `/handoff-hub:inbox`. Nothing is lost.
+- **Long messages** are never cut or summarised. Text over 30,000 characters
+  goes in parts and is joined on arrival. Very long text reaching Claude through
+  a hook is saved under `~/.handoff-hub/inbox/` and Claude is told to read the
+  whole file (Claude Code caps hook output at 10,000 characters).
+- **"Online"** in `/handoff-hub:peer` means that session is listening right
+  now. "Not listening" only means the message will wait for its next turn.
+
+## Limits
+
+- 300 sends or rejections per member per hour (accepting is free).
+- The relay refuses text that contains a literal secret (API keys, tokens,
+  private keys, `NAME_KEY=<value>` lines). Code that only names a key is fine.
+- Closed rooms, and rooms nobody joined, are deleted 30 days after their last activity. Active rooms are kept.
+
+## Troubleshooting
+
+- **Messages don't arrive:** run `/handoff-hub:inbox`. Check
+  `~/.handoff-hub/poll-wake.log` for the listener (`lock acquired`,
+  `wake: delivered`, `stop: ...`). Make sure both sessions run the latest
+  plugin and were restarted after updating.
+- **"Already paired in this session":** run `/handoff-hub:unpair` first.
+- **"This room is closed":** the other member left. Unpair, then pair again.
+
+## Development
+
+```bash
+make install   # backend deps (uv) + connector deps (npm)
+make test      # backend pytest + connector vitest
+make dev       # relay + connector together, logs in ./logs
+make ui        # room viewer on http://localhost:8788
+cd e2e && npm test   # real relay + two connectors
+```
+
+After changing `connector/src/` or `connector/plugin/hooks/`, run
+`npm run build:plugin` in `connector/` and commit `connector/plugin/dist/`:
+installed plugins run the committed bundle. Bump the version in
+`connector/plugin/.claude-plugin/plugin.json` for user-visible changes.
+
+The relay runs locally with `cd backend && uv run handoff-hub-relay` (port
+8787). The shared one is on Fly: `fly deploy --config backend/fly.toml --dockerfile backend/Dockerfile`.
+
+More detail:
+- Relay configuration, Docker, deploy and smoke check: [`backend/README.md`](backend/README.md)
+- Plugin internals, channel mode and fallback: [`connector/README.md`](connector/README.md)
+- Design rationale: [`docs/superpowers/specs/2026-12-05-handoff-hub-design.md`](docs/superpowers/specs/2026-12-05-handoff-hub-design.md)
+
+## Room viewer
+
+The shared deployment serves a room viewer and dashboard next to the relay at
+**https://handoff-hub-relay.fly.dev:8788**. Each member's room page URL comes
+from `/handoff-hub:pair`. Locally: `make ui`, then open
+`http://localhost:8788` (point it at another database with
+`HH_DB_PATH=/path/to/relay.db make ui`).

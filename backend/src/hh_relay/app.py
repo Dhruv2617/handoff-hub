@@ -27,6 +27,7 @@ from hh_relay.stream import (
     notify_joined,
     notify_unpaired,
     open_stream,
+    online_peer_ids,
     open_wait,
     publish_room,
     subscribe_room,
@@ -38,6 +39,7 @@ MAX_TEXT_LENGTH = 32000
 MAX_WAIT_TIMEOUT = 600
 MAX_BODY_BYTES = 256 * 1024
 MAINTENANCE_INTERVAL = 300
+PRESENCE_INTERVAL = 20
 RETENTION_EVERY = 12
 
 
@@ -152,10 +154,12 @@ def create_app(
 ) -> FastAPI:
     rate_limiter = RateLimiter(per_hour=rate_per_hour)
     pair_limiter = RateLimiter(per_hour=pair_rate_per_hour)
+    ack_limiter = RateLimiter(per_hour=max(rate_per_hour * 10, 1000))
 
     def run_maintenance(run_retention: bool) -> None:
         rate_limiter.sweep()
         pair_limiter.sweep()
+        ack_limiter.sweep()
         sweep_events()
         if run_retention:
             store.purge_closed(retention_days)
@@ -166,6 +170,30 @@ def create_app(
             run_maintenance(tick % RETENTION_EVERY == 0)
             tick += 1
             await asyncio.sleep(MAINTENANCE_INTERVAL)
+
+    # Presence for the viewer: the room page learns who is listening from
+    # roster events, the dashboard from peers.last_seen. Neither changes on
+    # its own when a member starts or stops listening, so refresh both here.
+    last_online: set[str] = set()
+
+    def refresh_presence() -> None:
+        nonlocal last_online
+        now_online = online_peer_ids()
+        store.touch_last_seen(now_online)
+        changed = now_online ^ last_online
+        last_online = now_online
+        rooms = {store.pairing_id_of_peer(pid) for pid in changed}
+        for pairing_id in rooms:
+            if pairing_id and store.pairing_status(pairing_id) not in (None, "closed"):
+                _publish_roster(pairing_id)
+
+    async def presence_loop() -> None:
+        while True:
+            await asyncio.sleep(PRESENCE_INTERVAL)
+            try:
+                refresh_presence()
+            except Exception:  # noqa: BLE001 -- presence is best-effort
+                pass
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
@@ -178,10 +206,12 @@ def create_app(
             # fixture docstring). Never opened eagerly at import/call time.
             store.db = open_db(":memory:")
         task = asyncio.create_task(maintenance_loop())
+        presence = asyncio.create_task(presence_loop())
         try:
             yield
         finally:
             task.cancel()
+            presence.cancel()
 
     app = FastAPI(lifespan=lifespan)
     app.add_middleware(_BodyLimit, limit=MAX_BODY_BYTES)
@@ -322,6 +352,7 @@ def create_app(
     async def set_mode_route(body: _ModeBody, peer=Depends(auth)):
         with store.db:
             store.db.execute("UPDATE peers SET mode = ? WHERE id = ?", (body.mode, peer["id"]))
+        _publish_roster(peer["pairing_id"])  # the room page shows each member's mode
         return Response(status_code=204)
 
     @app.put("/v1/rooms/{pairing_id}/peers/{peer_id}/mode", status_code=204)
@@ -437,14 +468,16 @@ def create_app(
         open_wait(peer_id)
         try:
             while True:
-                # Unpaired (by this peer, its partner, or an operator) since the
-                # wait began: answer as auth would now, instead of holding a dead
-                # token's wait open until it times out.
-                if store.pairing_status_for_peer(peer_id) in (None, "closed"):
-                    raise HTTPException(status_code=401, detail={"error": "unauthorized"})
                 msgs = store.list_for(peer_id, after_seq)
                 if msgs:
+                    # Even if the room closed meanwhile: a last message sent
+                    # just before the partner unpaired must still be handed out.
                     return [m.model_dump() for m in msgs]
+                # Unpaired (by this peer, its partner, or an operator) since the
+                # wait began, with nothing left to hand out: answer as auth would
+                # now, instead of holding a dead token's wait open until timeout.
+                if store.pairing_status_for_peer(peer_id) in (None, "closed"):
+                    raise HTTPException(status_code=401, detail={"error": "unauthorized"})
                 remaining = deadline - loop.time()
                 if remaining <= 0:
                     return []
@@ -462,17 +495,17 @@ def create_app(
         # never share the sender budget, or a busy receiver hits 429 on acks
         # and its incoming stream stalls redelivering the same message. Only a
         # rejection (which sends a new message back) is charged.
-        charged = body.status == "rejected"
-        if charged:
-            ok, retry_after = rate_limiter.hit(peer["id"])
-            if not ok:
-                raise HTTPException(
-                    status_code=429, detail={"error": "rate_limited", "retry_after": retry_after}
-                )
+        # Accepts get their own, much larger bucket (one per message received),
+        # so they never compete with sends but still cannot flood the database.
+        limiter = rate_limiter if body.status == "rejected" else ack_limiter
+        ok, retry_after = limiter.hit(peer["id"])
+        if not ok:
+            raise HTTPException(
+                status_code=429, detail={"error": "rate_limited", "retry_after": retry_after}
+            )
 
         def refund() -> None:
-            if charged:
-                rate_limiter.refund(peer["id"])
+            limiter.refund(peer["id"])
 
         if body.reason:
             found = find_secrets(body.reason)
@@ -524,6 +557,10 @@ def create_app(
             raise HTTPException(status_code=403, detail={"error": "bad_view_token"})
 
         async def room_generator():
+            if store.pairing_status(pairing_id) in (None, "closed"):
+                # Closed before this page connected: its 'closed' event is gone.
+                yield {"event": "closed", "data": ""}
+                return
             q = subscribe_room(pairing_id)
             try:
                 yield _roster_event(pairing_id)
@@ -657,7 +694,7 @@ def create_app(
             raise HTTPException(status_code=404, detail={"error": "peer_not_found"})
         for member in members:
             notify_unpaired(member["id"])
-        if store.pairing_status(pairing_id) is None:
+        if store.pairing_status(pairing_id) in (None, "closed"):
             close_room(pairing_id)
         else:
             _publish_roster(pairing_id)

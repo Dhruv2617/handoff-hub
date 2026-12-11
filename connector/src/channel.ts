@@ -36,6 +36,7 @@ export function startChannel(deps: ChannelDeps): { stop(): void } {
   // backfill and the stream can overlap, so calls are chained: call N+1 never
   // reads state until call N has finished mutating it.
   let queue: Promise<void> = Promise.resolve();
+  let stopped = false;
 
   // Resolves once the message is handled and rejects if handling failed, so
   // the stream keeps its resume point and redelivers it after a reconnect.
@@ -48,6 +49,7 @@ export function startChannel(deps: ChannelDeps): { stop(): void } {
   };
 
   const handleMessage = async (msg: Message): Promise<void> => {
+    if (stopped) return; // a stopped channel's queued work must not push or save
     const pairingId = deps.getState().pairingId;
     if (msg.seq <= deps.getState().lastSeenSeq) {
       return;
@@ -107,6 +109,7 @@ export function startChannel(deps: ChannelDeps): { stop(): void } {
   // Split messages whose missing parts never arrived: show what came, marked
   // incomplete, instead of waiting for some later message to trigger it.
   const flushStale = async (): Promise<void> => {
+    if (stopped) return;
     const pairingId = deps.getState().pairingId;
     const flushed = flushExpired(deps.getState());
     for (const whole of flushed.messages) {
@@ -206,6 +209,7 @@ export function startChannel(deps: ChannelDeps): { stop(): void } {
 
   return {
     stop(): void {
+      stopped = true;
       clearInterval(flushTimer);
       handle.close();
     },

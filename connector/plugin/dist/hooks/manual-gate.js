@@ -44,6 +44,15 @@ function cwdSessionStateFile(cwd, sessionId) {
   const hash = (0, import_node_crypto.createHash)("sha256").update(`${cwd}\0${sessionId}`).digest("hex").slice(0, 16);
   return import_node_path.default.join(sessionsDir(), `${hash}.json`);
 }
+function parentPid(pid) {
+  try {
+    const out = (0, import_node_child_process.execFileSync)("ps", ["-o", "ppid=", "-p", String(pid)], { encoding: "utf8", timeout: 2e3 }).trim();
+    const n = parseInt(out, 10);
+    return Number.isNaN(n) ? null : n;
+  } catch {
+    return null;
+  }
+}
 var startCache = /* @__PURE__ */ new Map();
 function processStart(pid) {
   if (startCache.has(pid)) return startCache.get(pid);
@@ -59,6 +68,42 @@ function processStart(pid) {
 function fallbackPid(sessionId) {
   const m = sessionId ? /^p(\d+)$/.exec(sessionId) : null;
   return m ? Number(m[1]) : null;
+}
+function resolveHookSessionId(cwd, sessionId) {
+  if (sessionId && (0, import_node_fs.existsSync)(stateFile(cwd, sessionId))) {
+    return sessionId;
+  }
+  const first = process.ppid;
+  const candidates = [first];
+  const second = parentPid(first);
+  if (second) candidates.push(second);
+  for (const pid of candidates) {
+    if ((0, import_node_fs.existsSync)(stateFile(cwd, `p${pid}`))) {
+      return `p${pid}`;
+    }
+  }
+  for (const pid of candidates) {
+    const pointed = readSessionPointer(pid);
+    if (pointed && (0, import_node_fs.existsSync)(stateFile(cwd, pointed))) {
+      return pointed;
+    }
+  }
+  return sessionId;
+}
+function pointerFile(claudePid) {
+  return import_node_path.default.join(sessionsDir(), `pid-${claudePid}.session`);
+}
+function readSessionPointer(claudePid) {
+  try {
+    process.kill(claudePid, 0);
+  } catch {
+    return null;
+  }
+  try {
+    return (0, import_node_fs.readFileSync)(pointerFile(claudePid), "utf8").trim() || null;
+  } catch {
+    return null;
+  }
 }
 function legacyStateFile(cwd) {
   return stateFile(cwd);
@@ -174,7 +219,7 @@ async function main() {
   const input = JSON.parse(raw);
   const cwd = input.cwd;
   const msgId = input.tool_input?.msg_id;
-  const state = cwd ? loadState(cwd, input.session_id) : null;
+  const state = cwd ? loadState(cwd, resolveHookSessionId(cwd, input.session_id)) : null;
   const pendingMsg = state && msgId ? state.pending[msgId] : void 0;
   const type = pendingMsg?.type ?? "message";
   const questionId = pendingMsg?.question_id ?? msgId ?? "unknown";

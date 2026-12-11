@@ -32,15 +32,29 @@ export async function deliverMessages(
   sessionId: string | undefined,
   client: RelayClient,
   messages: Message[],
-  log: (event: string) => void = () => {}
+  log: (event: string) => void = () => {},
+  deadline: number = Infinity,
+  /** The token the messages were fetched with: stop if the session re-paired since. */
+  expectToken?: string
 ): Promise<DeliverResult> {
   const result: DeliverResult = { lastSeq: 0, texts: [] };
   const peek = loadState(cwd, sessionId);
   if (messages.length === 0 && flushExpired(peek ?? ({} as SessionState)).messages.length === 0) {
     return result;
   }
+  // A hook is killed at its timeout: stop handing out messages well before
+  // the caller's deadline, so none is marked seen without being shown. What
+  // is left stays unseen and comes with the next delivery.
+  const timeLeft = (): number => deadline - Date.now();
+  const ack = (state: SessionState, whole: Message): Promise<void> => {
+    if (deadline === Infinity) return acknowledge(client, state, whole);
+    return Promise.race([
+      acknowledge(client, state, whole),
+      new Promise<void>((_, reject) => setTimeout(() => reject(new Error('ack_timeout')), Math.max(0, timeLeft())).unref()),
+    ]);
+  };
   let lock = acquireLock(cwd, 'deliver', sessionId);
-  for (let i = 0; !lock.owned && i < 100; i++) {
+  for (let i = 0; !lock.owned && i < 100 && timeLeft() > 0; i++) {
     await sleep(100);
     lock = acquireLock(cwd, 'deliver', sessionId);
   }
@@ -51,14 +65,16 @@ export async function deliverMessages(
   try {
     // Split messages whose missing parts never arrived: show what came,
     // marked incomplete, instead of waiting for a later message.
+    const sameRoom = (st: SessionState | null): st is SessionState =>
+      Boolean(st && st.pairingId && (expectToken === undefined || st.peerToken === expectToken));
     const start = loadState(cwd, sessionId);
-    if (start && start.pairingId) {
+    if (sameRoom(start)) {
       const flushed = flushExpired(start);
       const texts: string[] = [];
       let ok = true;
       for (const whole of flushed.messages) {
         try {
-          await acknowledge(client, start, whole);
+          await ack(start, whole);
         } catch (e) {
           log(`acknowledge failed for incomplete ${whole.msg_id}: ${e instanceof Error ? e.message : String(e)}`);
           ok = false;
@@ -67,8 +83,8 @@ export async function deliverMessages(
         const partnerName = start.peers[whole.from_peer]?.name ?? 'a room member';
         texts.push(formatPush(whole, { mode: start.mode, partnerName }).content);
       }
-      if (ok && flushed.messages.length > 0) {
-        const fresh = loadState(cwd, sessionId) ?? start;
+      const fresh = loadState(cwd, sessionId);
+      if (ok && flushed.messages.length > 0 && sameRoom(fresh) && fresh.pairingId === start.pairingId) {
         saveState(
           cwd,
           flushed.messages.reduce((st, whole) => applyIncoming(st, whole).state, flushExpired(fresh).state),
@@ -79,9 +95,13 @@ export async function deliverMessages(
     }
 
     for (const msg of [...messages].sort((a, b) => a.seq - b.seq)) {
+      if (timeLeft() <= 0) {
+        result.error = 'out of time; the rest stays for the next delivery';
+        break;
+      }
       const current = loadState(cwd, sessionId);
-      if (!current || !current.pairingId) {
-        result.error = 'session is no longer paired';
+      if (!sameRoom(current)) {
+        result.error = 'session is no longer paired to the room these messages came from';
         break;
       }
       if (msg.seq <= current.lastSeenSeq || msg.from_peer === current.peerId) {
@@ -101,7 +121,7 @@ export async function deliverMessages(
       const texts: string[] = [];
       for (const whole of absorbed.messages) {
         try {
-          await acknowledge(client, current, whole);
+          await ack(current, whole);
         } catch (e) {
           log(`acknowledge failed for seq ${whole.seq}: ${e instanceof Error ? e.message : String(e)}`);
           failed = true;
@@ -116,7 +136,7 @@ export async function deliverMessages(
         break;
       }
       const fresh = loadState(cwd, sessionId) ?? current;
-      if (fresh.pairingId !== current.pairingId) {
+      if (fresh.pairingId !== current.pairingId || fresh.peerToken !== current.peerToken) {
         result.error = 'the session re-paired during delivery';
         break;
       }

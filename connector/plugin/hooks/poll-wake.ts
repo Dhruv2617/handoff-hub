@@ -42,6 +42,12 @@ function log(sessionId: string | undefined, event: string): void {
   }
 }
 
+// Listening window and hard stop, both under the 3630 s hook timeout: the last
+// wait chunk can overrun the window by its HTTP margin, delivery must end by
+// the hard stop.
+const MAX_WINDOW_SECONDS = 3480;
+const HARD_LIMIT_SECONDS = 3600;
+
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
 // process.exit() right after a write to a pipe drops whatever has not been
@@ -52,6 +58,9 @@ function writeAll(stream: NodeJS.WriteStream, text: string): Promise<void> {
 }
 
 async function main(): Promise<void> {
+  // Claude Code kills this hook at its 3630 s timeout (hooks.json); every
+  // deadline below counts from here so the whole run fits inside it.
+  const started = Date.now();
   const raw = await readStdin();
   const input = JSON.parse(raw) as { cwd?: string; session_id?: string; stop_hook_active?: boolean };
   const cwd = input.cwd;
@@ -110,7 +119,7 @@ async function main(): Promise<void> {
 
   log(sessionId, 'lock acquired');
   try {
-    const timeoutSeconds = Number(process.env.HANDOFF_HUB_POLL_TIMEOUT_SECONDS ?? '3600') || 3600;
+    const timeoutSeconds = Math.min(Number(process.env.HANDOFF_HUB_POLL_TIMEOUT_SECONDS ?? '3600') || 3600, MAX_WINDOW_SECONDS);
     let client = new RelayClient(state.relayUrl, state.peerToken);
     let token = state.peerToken;
     let relayUrl = state.relayUrl;
@@ -130,7 +139,8 @@ async function main(): Promise<void> {
     // Poll in short chunks until the window ends. One long request can be cut
     // by an HTTP client timeout or a dropped connection, and a failure used to
     // end the hook silently, leaving nothing listening until the next turn.
-    const deadline = Date.now() + timeoutSeconds * 1000;
+    const deadline = started + timeoutSeconds * 1000;
+    const deliverDeadline = started + HARD_LIMIT_SECONDS * 1000;
     let messages: Awaited<ReturnType<typeof client.wait>> = [];
     let backoff = 2000;
     let shown = false;
@@ -154,13 +164,14 @@ async function main(): Promise<void> {
       try {
         messages = await client.wait(now.lastSeenSeq, chunk);
         backoff = 2000;
-        if (messages.length === 0) {
+        // Nothing new, and no half-arrived long message to flush: keep waiting.
+        if (messages.length === 0 && !loadState(cwd, sessionId)?.partials) {
           continue;
         }
         // Same handling as channel.ts, via the shared delivery module: mark
         // accepted/delivered on the relay, queue gated messages, resolve waits.
         // Only parts of a longer message so far? Keep polling for the rest.
-        const result = await deliverMessages(cwd, sessionId, client, messages, (e) => log(sessionId, e));
+        const result = await deliverMessages(cwd, sessionId, client, messages, (e) => log(sessionId, e), deliverDeadline, token);
         if (result.error) {
           log(sessionId, `delivery stopped: ${result.error}`);
         }

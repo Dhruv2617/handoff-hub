@@ -39,8 +39,10 @@ function log(sessionId: string | undefined, event: string): void {
 }
 
 const FETCH_BUDGET_MS = 4000;
+const DELIVER_BUDGET_MS = 12000;
 
 async function main(): Promise<void> {
+  const started = Date.now();
   const input = JSON.parse(await readStdin()) as { cwd?: string; session_id?: string };
   const cwd = input.cwd;
   if (!cwd) {
@@ -71,7 +73,8 @@ async function main(): Promise<void> {
   }
   // Even with nothing new, deliverMessages shows split messages whose
   // missing parts never came.
-  const result = await deliverMessages(cwd, sessionId, client, messages, (e) => log(sessionId, e));
+  // The hook is killed at 20 s; finish delivering, and printing, well before.
+  const result = await deliverMessages(cwd, sessionId, client, messages, (e) => log(sessionId, e), started + DELIVER_BUDGET_MS, state.peerToken);
   if (result.error) {
     log(sessionId, `delivery stopped: ${result.error}`);
   }

@@ -15,7 +15,7 @@ import {
 import { toJsonSchemaCompat } from '@modelcontextprotocol/sdk/server/zod-json-schema-compat.js';
 
 import { RelayClient } from './relay-client.js';
-import { acquireLock, defaultRelayUrl, fallbackSessionId, loadState, pruneSessions, saveState, stateFile, type SessionState } from './state.js';
+import { acquireLock, defaultRelayUrl, fallbackSessionId, loadState, pruneSessions, saveState, writeSessionPointer, stateFile, type SessionState } from './state.js';
 import { buildTools, type Tool } from './tools.js';
 import { startChannel } from './channel.js';
 import { launchedWithChannel } from './channel-flag.js';
@@ -72,6 +72,11 @@ export function createServer(opts: { cwd?: string } = {}): HandoffHubServer {
   const sessionId = process.env.CLAUDE_CODE_SESSION_ID || fallbackSessionId();
   pruneSessions();
   const lock = acquireLock(cwd, 'main', sessionId);
+  if (lock.owned) {
+    // Lets hooks find this session's state even if the host hands them a
+    // different session id later (see resolveHookSessionId).
+    writeSessionPointer(process.ppid, sessionId);
+  }
 
   let state: SessionState | null = loadState(cwd, sessionId);
   const client = new RelayClient(state?.relayUrl ?? defaultRelayUrl(), state?.peerToken);

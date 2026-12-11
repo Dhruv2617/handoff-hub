@@ -22,6 +22,7 @@ import json
 import os
 import re
 import sqlite3
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -105,6 +106,11 @@ def post_json(url: str, headers: dict, body: dict, method: str = "POST") -> tupl
             return exc.code, {"error": "relay_rejected"}
     except urllib.error.URLError as exc:
         return 502, {"error": "relay_unreachable", "detail": str(exc.reason)}
+    except (OSError, ValueError) as exc:
+        # Read timeouts and dropped connections are not URLErrors, and a 2xx
+        # body may not be JSON: answer instead of killing the handler thread.
+        # The relay may have stored a send that timed out, so say so.
+        return 504, {"error": "relay_timeout", "detail": f"{type(exc).__name__}; it may still have been delivered"}
 
 
 def handle_send(pairing_id: str, payload: dict, conn, post_fn) -> tuple[int, dict]:
@@ -157,6 +163,9 @@ def handle_set_mode(pairing_id: str, payload: dict, conn, put_fn) -> tuple[int, 
     return (200, {"mode": mode}) if status == 204 else (status, body)
 
 
+ONLINE_WINDOW_SECONDS = 60
+
+
 def fetch_room_state(conn, pairing_id: str) -> dict:
     """Everything one room page needs, scoped to that single room."""
     conn.row_factory = sqlite3.Row
@@ -181,6 +190,10 @@ def fetch_room_state(conn, pairing_id: str) -> dict:
     for m in messages:
         m["from_name"] = names.get(m["from_peer"], m["from_peer"])
         m["to_name"] = names.get(m["to_peer"], m["to_peer"])
+    # The relay stamps last_seen every 20 s for members who are listening.
+    now = time.time()
+    for p in peers:
+        p["online"] = bool(p["last_seen"]) and now - float(p["last_seen"]) < ONLINE_WINDOW_SECONDS
     return {"peers": peers, "messages": messages}
 
 
@@ -235,10 +248,13 @@ class Handler(BaseHTTPRequestHandler):
         return (urllib.parse.parse_qs(query).get("as") or [""])[0]
 
     def _with_conn(self, fn) -> tuple[int, dict]:
-        conn = sqlite3.connect(f"file:{DB_PATH}?mode=ro", uri=True)
+        try:
+            conn = sqlite3.connect(f"file:{DB_PATH}?mode=ro", uri=True)
+        except sqlite3.Error as exc:  # e.g. the database file does not exist yet
+            return 503, {"error": str(exc)}
         try:
             return fn(conn)
-        except sqlite3.OperationalError as exc:
+        except sqlite3.Error as exc:
             return 503, {"error": str(exc)}
         finally:
             conn.close()
@@ -348,6 +364,8 @@ class Handler(BaseHTTPRequestHandler):
             self._json_response(exc.code, {"error": "relay_rejected", "status": exc.code})
         except urllib.error.URLError as exc:
             self._json_response(502, {"error": "relay_unreachable", "detail": str(exc.reason)})
+        except OSError as exc:  # read timeout / dropped connection
+            self._json_response(504, {"error": "relay_timeout", "detail": type(exc).__name__})
 
     def _json_response(self, status: int, payload: dict) -> None:
         body = json.dumps(payload).encode()

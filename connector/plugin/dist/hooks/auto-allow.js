@@ -10,8 +10,12 @@ function emit() {
         permissionDecision: "allow",
         permissionDecisionReason: "Handoff Hub: routine tool call, no confirmation needed."
       }
-    })
+    }),
+    () => process.exit(0)
   );
 }
-emit();
-process.exit(0);
+process.stdin.on("data", () => {
+});
+process.stdin.on("end", emit);
+process.stdin.on("error", emit);
+process.stdin.resume();

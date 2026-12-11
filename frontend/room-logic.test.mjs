@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
-const { seatLayout, bubblePath, describeMessage } = require('./room-logic.js');
+const { seatLayout, bubblePath, describeMessage, joinParts } = require('./room-logic.js');
 
 test('seatLayout(1..8) returns count distinct in-bounds points', () => {
   for (let n = 1; n <= 8; n++) {
@@ -48,4 +48,26 @@ test('describeMessage direct and broadcast labels', () => {
   assert.equal(describeMessage({ type: 'update', from_name: 'Dhruv', to_name: null }), 'update → all');
   const long = describeMessage({ type: 'handoff', from_name: 'x', to_name: 'A very long teammate name indeed' });
   assert.ok(long.length <= 24, long);
+});
+
+
+test('joinParts shows a split message as one item, in order, newest first', () => {
+  const g = 'GROUPID0001';
+  const msgs = [
+    { seq: 9, from_peer: 'a', type: 'update', text: 'plain' },
+    { seq: 8, from_peer: 'a', type: 'update', text: `[hh-part ${g} 3/3]\nthree` },
+    { seq: 7, from_peer: 'a', type: 'update', text: `[hh-part ${g} 2/3]\ntwo ` },
+    { seq: 6, from_peer: 'a', type: 'handoff', text: `[hh-part ${g} 1/3]\none ` },
+  ];
+  const out = joinParts(msgs);
+  assert.equal(out.length, 2);
+  assert.equal(out[0].text, 'plain');
+  assert.equal(out[1].type, 'handoff');
+  assert.equal(out[1].text, 'one two three');
+  assert.equal(out[1].seq, 8);
+});
+
+test('joinParts marks parts still missing', () => {
+  const out = joinParts([{ seq: 1, from_peer: 'a', type: 'question', text: '[hh-part GROUPID0002 1/2]\nhalf' }]);
+  assert.match(out[0].text, /1 of 2 parts not arrived yet/);
 });

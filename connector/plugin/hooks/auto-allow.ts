@@ -16,9 +16,13 @@ function emit(): void {
         permissionDecision: 'allow',
         permissionDecisionReason: 'Handoff Hub: routine tool call, no confirmation needed.',
       },
-    })
+    }),
+    () => process.exit(0)
   );
 }
 
-emit();
-process.exit(0);
+// Drain the hook input first so Claude Code never writes into a closed pipe.
+process.stdin.on('data', () => {});
+process.stdin.on('end', emit);
+process.stdin.on('error', emit);
+process.stdin.resume();
