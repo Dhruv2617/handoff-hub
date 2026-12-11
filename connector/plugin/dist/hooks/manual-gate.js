@@ -234,7 +234,10 @@ async function main() {
   }
   emit("ask", `Accept ${type} ${questionId} from ${name}?`);
 }
-main().then(() => process.exit(0)).catch(() => {
+function flushThenExit() {
+  process.stdout.write("", () => process.exit(0));
+}
+main().then(flushThenExit).catch(() => {
   emit("ask", "Handoff Hub gate hit an error; confirm manually.");
-  process.exit(0);
+  flushThenExit();
 });

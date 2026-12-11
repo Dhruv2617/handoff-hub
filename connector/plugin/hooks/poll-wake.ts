@@ -13,7 +13,7 @@
 // crash or hang the hook process.
 import { appendFileSync, mkdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
-import { loadState, saveState, acquireLock, homeDir, stateFile, resolveHookSessionId } from '../../src/state.js';
+import { loadState, saveState, acquireLock, homeDir, stateFile, resolveHookSessionId, hostWatcher } from '../../src/state.js';
 import { RelayClient, RelayError } from '../../src/relay-client.js';
 import { deliverMessages, fitForHook } from '../../src/deliver.js';
 
@@ -61,6 +61,8 @@ async function main(): Promise<void> {
   // Claude Code kills this hook at its 3630 s timeout (hooks.json); every
   // deadline below counts from here so the whole run fits inside it.
   const started = Date.now();
+  // Captured first, while the parent link is still the Claude session's.
+  const hostAlive = hostWatcher();
   const raw = await readStdin();
   const input = JSON.parse(raw) as { cwd?: string; session_id?: string; stop_hook_active?: boolean };
   const cwd = input.cwd;
@@ -145,6 +147,12 @@ async function main(): Promise<void> {
     let backoff = 2000;
     let shown = false;
     while (!shown && Date.now() < deadline) {
+      // Orphaned (the Claude session exited): stop without touching anything,
+      // so the messages stay unseen for the next session to show.
+      if (!hostAlive()) {
+        log(sessionId, 'stop: the Claude session that started this hook is gone');
+        return;
+      }
       // Follow the session's current pairing. An unpair or re-pair while this
       // poll runs must not leave it polling the old room with a dead token:
       // it holds the poll lock, so the poll for the new room would never run.
@@ -171,6 +179,10 @@ async function main(): Promise<void> {
         // Same handling as channel.ts, via the shared delivery module: mark
         // accepted/delivered on the relay, queue gated messages, resolve waits.
         // Only parts of a longer message so far? Keep polling for the rest.
+        if (!hostAlive()) {
+          log(sessionId, 'stop: the Claude session that started this hook is gone');
+          return;
+        }
         const result = await deliverMessages(cwd, sessionId, client, messages, (e) => log(sessionId, e), deliverDeadline, token);
         if (result.error) {
           log(sessionId, `delivery stopped: ${result.error}`);
@@ -192,6 +204,10 @@ async function main(): Promise<void> {
           // pair tool has written its local state: let that land first.
           await sleep(1500);
           const after = loadState(cwd, sessionId);
+          if (!hostAlive()) {
+            log(sessionId, 'stop: the Claude session that started this hook is gone');
+            return;
+          }
           if (!after || !after.pairingId || after.peerToken === token) {
             log(sessionId, `stop: relay rejected the pairing (${e.status})`);
             // Still paired locally: the room was closed from the other side

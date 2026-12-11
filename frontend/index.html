@@ -303,7 +303,8 @@ function roomSlot(peer) {
       <div class="slot-codename empty-text">empty seat</div>
     </div>`;
   }
-  const online = peer.last_seen && (Date.now() / 1000 - peer.last_seen) < 120;
+  // view.py decides (ONLINE_WINDOW_SECONDS), so both pages agree.
+  const online = Boolean(peer.online);
   return `<div class="slot">
     <button class="icon-btn" title="Exclude from room" onclick="removePeer('${peer.id}')">✕</button>
     <div class="avatar">${roleAvatar(peer)}<span class="status-dot${online ? ' online' : ''}"></span></div>

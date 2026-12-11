@@ -66,10 +66,12 @@ class Store:
                 "INSERT INTO pair_codes (code, pairing_id, expires_at, used_at) VALUES (?, ?, ?, NULL)",
                 (code, pairing_id, now + PAIR_CODE_TTL_SECONDS),
             )
+            # last_seen stays NULL until the relay sees this member listening
+            # (touch_last_seen), so a member who never connects is not shown online.
             self.db.execute(
                 "INSERT INTO peers (id, pairing_id, name, role, prefix, token_hash, view_token_hash, mode, last_seen)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, 'manual', ?)",
-                (peer_id, pairing_id, name, role, prefix, _hash_token(token), _hash_token(view_token), now),
+                " VALUES (?, ?, ?, ?, ?, ?, ?, 'manual', NULL)",
+                (peer_id, pairing_id, name, role, prefix, _hash_token(token), _hash_token(view_token)),
             )
         return {
             "pairing_id": pairing_id,
@@ -82,6 +84,9 @@ class Store:
         }
 
     def join_pairing(self, code: str, name: str, role: Role) -> dict:
+        # Codes are generated upper-case (ids.PAIR_CODE_ALPHABET); accept them
+        # as typed, in any case and with stray surrounding whitespace.
+        code = code.strip().upper()
         row = self.db.execute(
             "SELECT pc.pairing_id AS pairing_id, pc.expires_at AS expires_at, pa.status AS status"
             " FROM pair_codes pc JOIN pairings pa ON pa.id = pc.pairing_id WHERE pc.code = ?",
@@ -90,7 +95,6 @@ class Store:
         if row is None:
             raise StoreError("code_not_found")
         pairing_id = row["pairing_id"]
-        now = self.now()
         # The code stays valid for any number of joins until it expires or the
         # room is closed (it is no longer consumed by the first join).
         if row["status"] == "closed":
@@ -115,10 +119,12 @@ class Store:
                     n += 1
                 name = f"{name} {n}"
             prefix = prefix_for(name, *[o["prefix"] for o in others])
+            # last_seen stays NULL until the relay sees this member listening
+            # (touch_last_seen), so a member who never connects is not shown online.
             self.db.execute(
                 "INSERT INTO peers (id, pairing_id, name, role, prefix, token_hash, view_token_hash, mode, last_seen)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, 'manual', ?)",
-                (peer_id, pairing_id, name, role, prefix, _hash_token(token), _hash_token(view_token), now),
+                " VALUES (?, ?, ?, ?, ?, ?, ?, 'manual', NULL)",
+                (peer_id, pairing_id, name, role, prefix, _hash_token(token), _hash_token(view_token)),
             )
             self.db.execute(
                 "UPDATE pairings SET status = 'active' WHERE id = ?", (pairing_id,)
@@ -166,6 +172,18 @@ class Store:
             (_hash_token(token),),
         ).fetchone()
 
+    def authenticate_read(self, token: str) -> sqlite3.Row | None:
+        """Like authenticate, but also accepts a member of a closed room whose
+        peer row still exists (its partner left, it did not). Only for the
+        read routes and acks: it lets that member collect messages sent just
+        before the room closed. A member who left itself has no row and is
+        refused."""
+        return self.db.execute(
+            "SELECT p.*, pa.status AS pairing_status FROM peers p JOIN pairings pa ON pa.id = p.pairing_id"
+            " WHERE p.token_hash = ?",
+            (_hash_token(token),),
+        ).fetchone()
+
     def pairing_status_for_peer(self, peer_id: str) -> str | None:
         """The pairing's status ('pending'/'active'/'closed') for peer_id's own
         pairing, or None if peer_id is unknown. Distinct from partner_of: a
@@ -179,22 +197,69 @@ class Store:
         ).fetchone()
         return row["status"] if row is not None else None
 
-    def unpair(self, peer_id: str) -> None:
+    def unpair(self, peer_id: str) -> list[Message]:
         """Remove just this peer from its room. With fewer than 2 members left
         the room is closed (so a 2-person room still ends for the other side);
-        otherwise it stays active for everyone else."""
+        otherwise it stays active for everyone else. Returns the 'rejected'
+        messages sent to askers whose direct questions to this peer are now
+        unanswerable (the caller notifies them)."""
         with self.db:
             row = self.db.execute("SELECT pairing_id FROM peers WHERE id = ?", (peer_id,)).fetchone()
             if row is None:
-                return
+                return []
             pairing_id = row["pairing_id"]
             self._withdraw_questions(peer_id)
+            released = self._release_questions_to(peer_id)
             self.db.execute("DELETE FROM peers WHERE id = ?", (peer_id,))
             remaining = self.db.execute(
                 "SELECT COUNT(*) AS n FROM peers WHERE pairing_id = ?", (pairing_id,)
             ).fetchone()["n"]
             if remaining < 2:
                 self.db.execute("UPDATE pairings SET status = 'closed' WHERE id = ?", (pairing_id,))
+        return released
+
+    def _release_questions_to(self, peer_id: str) -> list[Message]:
+        """Open questions addressed directly to peer_id can never be answered
+        once peer_id leaves: mark them withdrawn and send each asker a
+        'rejected' message (in_reply_to = question_id, ref_msg_id = the
+        question's msg_id, the shape set_status uses) so its wait resolves.
+        Runs inside the caller's transaction, before peer_id's row is deleted."""
+        me = self.db.execute("SELECT name FROM peers WHERE id = ?", (peer_id,)).fetchone()
+        name = me["name"] if me is not None else "The recipient"
+        rows = self.db.execute(
+            "SELECT q.*, qm.from_peer AS asker FROM questions q JOIN messages qm ON qm.msg_id = q.msg_id"
+            " WHERE qm.to_peer = ? AND q.status = 'open'",
+            (peer_id,),
+        ).fetchall()
+        out: list[Message] = []
+        for q in rows:
+            self.db.execute(
+                "UPDATE questions SET status = 'withdrawn' WHERE pairing_id = ? AND question_id = ?",
+                (q["pairing_id"], q["question_id"]),
+            )
+            new_id = new_ulid()
+            self.db.execute(
+                "INSERT INTO messages (msg_id, pairing_id, feature_id, from_peer, to_peer, seq, type, text,"
+                " question_id, in_reply_to, ref_msg_id, wait, supersedes, client_msg_id, status, reason, created_at)"
+                " VALUES (?, ?, ?, ?, ?, ?, 'rejected', ?, NULL, ?, ?, NULL, NULL, ?, 'delivered', NULL, ?)",
+                (
+                    new_id,
+                    q["pairing_id"],
+                    q["feature_id"],
+                    peer_id,
+                    q["asker"],
+                    self._next_seq(q["pairing_id"]),
+                    f"{name} left the room before answering {q['question_id']}",
+                    q["question_id"],
+                    q["msg_id"],
+                    new_ulid(),
+                    self._now_iso(),
+                ),
+            )
+            out.append(
+                _row_to_message(self.db.execute("SELECT * FROM messages WHERE msg_id = ?", (new_id,)).fetchone())
+            )
+        return out
 
     def _withdraw_questions(self, peer_id: str) -> None:
         """A member who leaves can no longer receive answers: mark their open
@@ -223,19 +288,21 @@ class Store:
             self.db.execute("DELETE FROM pairings WHERE id = ?", (pairing_id,))
             return True
 
-    def admin_remove_peer(self, peer_id: str) -> bool:
+    def admin_remove_peer(self, peer_id: str) -> list[Message] | None:
         """Remove one peer from its pairing ('exclude a member'): that
         peer's token stops authenticating immediately. If no peers remain
         in the pairing afterward, delete the whole pairing too; with one
         left the room closes, exactly as when a member unpairs (pair codes
         never expire, so reopening it would let the old code in forever).
-        Returns False if the peer didn't exist."""
+        Returns None if the peer didn't exist, else the 'rejected' messages
+        sent to askers of questions addressed to the removed peer."""
         with self.db:
             row = self.db.execute("SELECT pairing_id FROM peers WHERE id = ?", (peer_id,)).fetchone()
             if row is None:
-                return False
+                return None
             pairing_id = row["pairing_id"]
             self._withdraw_questions(peer_id)
+            released = self._release_questions_to(peer_id)
             self.db.execute("DELETE FROM peers WHERE id = ?", (peer_id,))
             remaining = self.db.execute(
                 "SELECT COUNT(*) AS n FROM peers WHERE pairing_id = ?", (pairing_id,)
@@ -245,7 +312,7 @@ class Store:
         elif remaining == 1:
             with self.db:
                 self.db.execute("UPDATE pairings SET status = 'closed' WHERE id = ?", (pairing_id,))
-        return True
+        return released
 
     def touch_last_seen(self, peer_ids: set[str]) -> None:
         """Record that these peers are listening now (read by the viewer)."""
@@ -265,10 +332,11 @@ class Store:
         row = self.db.execute("SELECT status FROM pairings WHERE id = ?", (pairing_id,)).fetchone()
         return row["status"] if row is not None else None
 
-    def purge_closed(self, retention_days: float) -> int:
+    def purge_closed(self, retention_days: float) -> list[tuple[str, list[str]]]:
         """Delete closed rooms, and rooms nobody ever joined (pending), with
         everything under them, whose last activity is older than retention_days, plus pair codes orphaned by a deleted
-        room. Returns the number of rooms deleted."""
+        room. Returns (room id, member ids) for each room deleted, so the
+        caller can close their streams."""
         cutoff = self.now() - retention_days * 86400
         stale = []
         for row in self.db.execute(
@@ -281,13 +349,16 @@ class Store:
                 last = max(last, datetime.fromisoformat(row["last_msg"]).timestamp())
             if last < cutoff:
                 stale.append(row["id"])
+        deleted: list[tuple[str, list[str]]] = []
         for pairing_id in stale:
-            self.admin_delete_pairing(pairing_id)
+            members = [p["id"] for p in self.peers_of(pairing_id)]
+            if self.admin_delete_pairing(pairing_id):
+                deleted.append((pairing_id, members))
         with self.db:
             self.db.execute(
                 "DELETE FROM pair_codes WHERE pairing_id NOT IN (SELECT id FROM pairings)"
             )
-        return len(stale)
+        return deleted
 
     def _now_iso(self) -> str:
         return datetime.fromtimestamp(self.now(), tz=timezone.utc).isoformat()

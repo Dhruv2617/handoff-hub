@@ -287,6 +287,8 @@
   });
 
   // ---------- data ----------
+  // True while the room SSE is connected and has sent a roster.
+  var rosterLive = false;
   function refreshState() {
     return fetch('/api/room/' + encodeURIComponent(pairingId) + '/state', { headers: viewHeaders() })
       .then(function (r) {
@@ -295,11 +297,16 @@
       }).then(function (s) {
       if (!s || !s.peers) return;
       var mine = s.peers;
-      // Who is listening, from the relay's last_seen stamps (refreshed every 20 s).
-      var nextOnline = {};
-      mine.forEach(function (p) { if (p.online) nextOnline[p.id] = true; });
-      var changed = JSON.stringify(nextOnline) !== JSON.stringify(online);
-      online = nextOnline;
+      // While the room stream is live its roster events are the truth about
+      // who is listening. Only without it fall back to the relay's last_seen
+      // stamps (refreshed every 20 s), or a stale stamp would undo the roster.
+      var changed = false;
+      if (!rosterLive) {
+        var nextOnline = {};
+        mine.forEach(function (p) { if (p.online) nextOnline[p.id] = true; });
+        changed = JSON.stringify(nextOnline) !== JSON.stringify(online);
+        online = nextOnline;
+      }
       if (mine.length && (mine.length !== peers.length || changed)) { peers = mine; renderSeats(); }
       messages = s.messages || [];
       renderFeed();
@@ -311,18 +318,21 @@
     var es = new EventSource(relayUrl.replace(/\/+$/, '') + '/v1/rooms/' + encodeURIComponent(pairingId) + '/stream?as=' + encodeURIComponent(viewToken));
     es.onopen = function () { el('conn').textContent = 'live'; el('conn').className = 'pill live'; };
     es.onerror = function () {
+      rosterLive = false;
       // readyState 2: the browser gave up (e.g. 403 after removal), it will not retry.
       el('conn').textContent = es.readyState === 2 ? 'disconnected (room closed or access revoked)' : 'reconnecting…';
       el('conn').className = 'pill';
     };
     es.addEventListener('roster', function (e) {
       var d = JSON.parse(e.data);
+      rosterLive = true;
       peers = d.peers; online = {};
       if (me) peers.forEach(function (p) { if (p.id === me.peer_id && p.mode) el('mode').value = p.mode; });
       (d.online || []).forEach(function (id) { online[id] = true; });
       renderSeats();
     });
     es.addEventListener('closed', function () {
+      rosterLive = false;
       es.close(); el('conn').textContent = 'room closed'; el('conn').className = 'pill';
     });
     es.addEventListener('message', function (e) {

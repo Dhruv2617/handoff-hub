@@ -2,7 +2,8 @@ import type { RelayClient } from './relay-client.js';
 import type { Message } from './schema.js';
 import type { SessionState } from './state.js';
 import { formatPush, type FormattedPush } from './format.js';
-import { absorbPart, acknowledge, applyIncoming, flushExpired } from './incoming.js';
+import { absorbPart, acknowledge, applyIncoming, dropPartial, expiredGroups } from './incoming.js';
+import { withDeliverMutex } from './deliver-mutex.js';
 
 export type ChannelDeps = {
   client: RelayClient;
@@ -38,6 +39,19 @@ export function startChannel(deps: ChannelDeps): { stop(): void } {
   let queue: Promise<void> = Promise.resolve();
   let stopped = false;
 
+  // The room this channel was started for. Anything arriving after the
+  // session unpaired or re-paired (a buffered event from the old stream, a
+  // handler still in flight) must not touch the new room's state.
+  const startPairing = deps.getState().pairingId;
+  const currentPairing = (): string | undefined => {
+    try {
+      return deps.getState().pairingId;
+    } catch {
+      return undefined; // state gone (unpaired)
+    }
+  };
+  const live = (): boolean => !stopped && currentPairing() === startPairing;
+
   // Resolves once the message is handled and rejects if handling failed, so
   // the stream keeps its resume point and redelivers it after a reconnect.
   const onMessage = (msg: Message): Promise<void> => {
@@ -48,10 +62,29 @@ export function startChannel(deps: ChannelDeps): { stop(): void } {
     return run;
   };
 
+  // Hands out split-message groups whose missing parts never came, one at a
+  // time, saving after each so a failed push never re-pushes an earlier one.
+  // Each group is re-checked after every await: the inbox tool may have
+  // delivered it meanwhile. Caller holds the deliver mutex.
+  const deliverExpired = async (now: number, mode: SessionState['mode']): Promise<void> => {
+    for (const { key, message: whole } of expiredGroups(deps.getState(), now)) {
+      const stillThere = (): boolean => live() && Boolean(deps.getState().partials?.[key]);
+      if (!stillThere()) continue;
+      await acknowledge(deps.client, { ...deps.getState(), mode }, whole);
+      if (!stillThere()) continue;
+      const cur = deps.getState();
+      const partnerName = cur.peers[whole.from_peer]?.name ?? 'a room member';
+      const { resumeIds } = applyIncoming({ ...cur, mode }, whole, now);
+      await deps.push(formatPush(whole, { mode, partnerName, resumeIds }));
+      update((s) =>
+        s.pairingId === startPairing ? { ...applyIncoming({ ...dropPartial(s, key), mode }, whole, now).state, mode: s.mode } : s
+      );
+    }
+  };
+
   const handleMessage = async (msg: Message): Promise<void> => {
-    if (stopped) return; // a stopped channel's queued work must not push or save
-    const pairingId = deps.getState().pairingId;
-    if (msg.seq <= deps.getState().lastSeenSeq) {
+    // A stopped channel's queued work must not push or save.
+    if (!live() || msg.seq <= deps.getState().lastSeenSeq) {
       return;
     }
     // The room page can flip this member between manual and auto, so the relay
@@ -59,74 +92,60 @@ export function startChannel(deps: ChannelDeps): { stop(): void } {
     try {
       const me = await deps.client.me();
       const relayMode = me.peer?.mode;
-      if (relayMode && relayMode !== deps.getState().mode && deps.getState().pairingId === pairingId) {
+      if (relayMode && live() && relayMode !== deps.getState().mode) {
         update((s) => ({ ...s, mode: relayMode }));
       }
     } catch {
       // keep local mode
     }
 
-    // One clock reading and one mode per message: the parts TTL and the
-    // manual-mode gate must not change between deciding and saving.
-    const now = Date.now();
-    const mode = deps.getState().mode;
-    // After an unpair/re-pair, a handler still in flight from the old room
-    // must not touch the new room's state (seq numbers are per room).
-    const sameRoom = (): boolean => deps.getState().pairingId === pairingId;
-    const withMode = (s: SessionState, whole: Message): SessionState => ({
-      ...applyIncoming({ ...s, mode }, whole, now).state,
-      mode: s.mode,
-    });
+    // Delivery runs under the same mutex as the inbox tool, and every check
+    // is repeated after each await: the inbox may have shown this message
+    // while this handler waited on the relay.
+    await withDeliverMutex(async () => {
+      if (!live() || msg.seq <= deps.getState().lastSeenSeq) return;
+      // One clock reading and one mode per message: the parts TTL and the
+      // manual-mode gate must not change between deciding and saving.
+      const now = Date.now();
+      const mode = deps.getState().mode;
 
-    // Long messages arrive as parts; show them to Claude as ONE message once complete.
-    const absorbed = absorbPart(deps.getState(), msg, now);
-    if (absorbed.messages.length === 0) {
-      update((s) => (s.pairingId === pairingId ? absorbPart(s, msg, now).state : s));
-      return;
-    }
-    for (const whole of absorbed.messages) {
-      if (!sameRoom()) return;
+      await deliverExpired(now, mode);
+
+      // Long messages arrive as parts; show them to Claude as ONE message once complete.
+      if (!live() || msg.seq <= deps.getState().lastSeenSeq) return;
+      const absorbed = absorbPart(deps.getState(), msg, now);
+      // Expired groups were handed out above with the same clock, so at most
+      // this message's own whole remains.
+      const whole = absorbed.messages[absorbed.messages.length - 1];
+      if (!whole) {
+        update((s) => (s.pairingId === startPairing ? absorbPart(s, msg, now).state : s));
+        return;
+      }
       await acknowledge(deps.client, { ...deps.getState(), mode }, whole);
-
-      const before = deps.getState();
-      if (before.pairingId !== pairingId) return;
-      const partnerName = before.peers[whole.from_peer]?.name ?? 'a room member';
-      const { resumeIds } = applyIncoming({ ...before, mode }, whole, now);
-      const formatted = formatPush(whole, { mode, partnerName, resumeIds });
+      if (!live() || msg.seq <= deps.getState().lastSeenSeq) return;
+      const cur = deps.getState();
+      const partnerName = cur.peers[whole.from_peer]?.name ?? 'a room member';
+      const { resumeIds } = applyIncoming({ ...cur, mode }, whole, now);
 
       // Push before persisting lastSeenSeq/pending/waits: if push throws, the
       // message must not be marked as seen/delivered, so redelivery can pick it up.
-      await deps.push(formatted);
-    }
+      await deps.push(formatPush(whole, { mode, partnerName, resumeIds }));
 
-    update((s) =>
-      s.pairingId === pairingId
-        ? absorbed.messages.reduce((st, whole) => withMode(st, whole), absorbPart(s, msg, now).state)
-        : s
-    );
+      update((s) =>
+        s.pairingId === startPairing
+          ? { ...applyIncoming({ ...absorbPart(s, msg, now).state, mode }, whole, now).state, mode: s.mode }
+          : s
+      );
+    });
   };
 
   // Split messages whose missing parts never arrived: show what came, marked
   // incomplete, instead of waiting for some later message to trigger it.
-  const flushStale = async (): Promise<void> => {
-    if (stopped) return;
-    const pairingId = deps.getState().pairingId;
-    const flushed = flushExpired(deps.getState());
-    for (const whole of flushed.messages) {
-      const st = deps.getState();
-      if (st.pairingId !== pairingId) return;
-      await acknowledge(deps.client, st, whole);
-      const partnerName = st.peers[whole.from_peer]?.name ?? 'a room member';
-      await deps.push(formatPush(whole, { mode: st.mode, partnerName }));
-    }
-    if (flushed.messages.length > 0) {
-      update((s) =>
-        s.pairingId === pairingId
-          ? flushed.messages.reduce((st, whole) => applyIncoming(st, whole).state, flushExpired(s).state)
-          : s
-      );
-    }
-  };
+  const flushStale = (): Promise<void> =>
+    withDeliverMutex(async () => {
+      if (!live()) return;
+      await deliverExpired(Date.now(), deps.getState().mode);
+    });
 
   // After any (re)connect, fetch what the stream may have missed (e.g. while
   // the process slept); handleMessage drops anything already seen by seq.
@@ -149,15 +168,23 @@ export function startChannel(deps: ChannelDeps): { stop(): void } {
     }
   };
 
+  // Queued behind message handling, so messages the relay served before
+  // reporting the unpair are shown before the state is wiped. Ignored once
+  // this channel is stopped (the session unpaired itself, or re-paired).
   const onUnpaired = (): void => {
-    deps.onUnpaired?.();
-    void deps.push({ content: 'Your partner disconnected (unpaired).', meta: {} });
+    if (!live()) return;
+    queue = queue.then(() => {
+      if (!live()) return;
+      deps.onUnpaired?.();
+      void deps.push({ content: 'Your partner disconnected (unpaired).', meta: {} }).catch(() => {});
+    });
   };
 
   // The relay's SSE stream emits 'paired' for every member that appears after
   // this stream opened and 'left' for every member that goes away; mirror both
   // into the persisted roster so names resolve for pushes, inbox and hooks.
   const onPaired = (peer: { id: string; name: string; role: string }): void => {
+    if (!live()) return;
     const known = deps.getState().peers[peer.id];
     if (known && known.name === peer.name && known.role === peer.role) {
       return;
@@ -165,6 +192,7 @@ export function startChannel(deps: ChannelDeps): { stop(): void } {
     update((s) => ({ ...s, peers: { ...s.peers, [peer.id]: { name: peer.name, role: peer.role } } }));
   };
   const onLeft = (peerId: string): void => {
+    if (!live()) return;
     if (!(peerId in deps.getState().peers)) {
       return;
     }
@@ -194,6 +222,7 @@ export function startChannel(deps: ChannelDeps): { stop(): void } {
         for (const p of me.peers) {
           peers[p.id] = { name: p.name, role: p.role };
         }
+        if (!live()) return;
         update((current) =>
           current.pairingId === pairingId ? { ...current, peers, mode: me.peer?.mode ?? current.mode } : current
         );

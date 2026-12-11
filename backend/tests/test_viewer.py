@@ -200,3 +200,36 @@ def test_send_and_mode_reject_malformed_pairing_id(view, conn, two_rooms, monkey
     assert view.handle_send("../x", {"as": a["view_token"]}, conn, None)[0] == 400
     assert view.handle_set_mode("a/b", {"as": a["view_token"]}, conn, None)[0] == 400
     assert not view.ID_RE.match("x" * 65)
+
+
+def test_dashboard_state_has_no_message_text_or_questions(view, conn, two_rooms):
+    from hh_relay.ids import new_ulid
+    from hh_relay.schema import SendInput
+
+    a, _ = two_rooms
+    store = Store(conn)
+    store.send(a["peer_id"], SendInput(type="question", feature_id="f", text="SECRET BODY", client_msg_id=new_ulid()))
+    body = view.fetch_state_from(conn)
+    assert set(body) == {"pairings", "peers"}
+    assert "SECRET BODY" not in __import__("json").dumps(body)
+    room = next(p for p in body["pairings"] if p["id"] == a["pairing_id"])
+    assert room["message_count"] == 1 and room["last_activity"]
+    assert all("token_hash" not in p and "view_token_hash" not in p for p in body["peers"])
+
+
+def test_online_needs_a_recent_listen_stamp(view, conn, two_rooms):
+    a, _ = two_rooms
+    body = view.fetch_state_from(conn)
+    # Never listened: last_seen NULL, so not online just for having joined.
+    assert not any(p["online"] for p in body["peers"])
+    store = Store(conn)
+    store.touch_last_seen({a["peer_id"]})
+    online = {p["id"] for p in view.fetch_state_from(conn)["peers"] if p["online"]}
+    assert online == {a["peer_id"]}
+    peers = [{"last_seen": 1000.0}]
+    view.mark_online(peers, now=1000.0 + view.ONLINE_WINDOW_SECONDS + 1)
+    assert peers[0]["online"] is False
+
+
+def test_handler_has_socket_timeout(view):
+    assert view.Handler.timeout == 15

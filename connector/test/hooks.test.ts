@@ -408,6 +408,25 @@ describe('poll-wake.ts', () => {
     }
   });
 
+  test('orphaned (its Claude session is gone): exits quietly without delivering or marking anything seen', async () => {
+    const relay = await startFakeRelay(() => [baseMessage({ msg_id: 'M-ORPHAN', type: 'update', text: 'nobody sees this', seq: 1 })]);
+    try {
+      const cwd = newCwd();
+      saveState(cwd, baseState({ relayUrl: relay.url, lastSeenSeq: 0 }));
+      const dead = spawnSync('true').pid!;
+      const result = await runHookExpectCode(
+        'poll-wake.ts',
+        { cwd },
+        { HANDOFF_HUB_NO_CHANNEL: '1', HANDOFF_HUB_POLL_TIMEOUT_SECONDS: '5', HANDOFF_HUB_HOST_PID: String(dead) }
+      );
+      expect(result.status).toBe(0);
+      expect(result.stderr).toBe('');
+      expect(loadState(cwd)?.lastSeenSeq).toBe(0);
+    } finally {
+      relay.close();
+    }
+  });
+
   test('is a no-op (exit 0, no request) when HANDOFF_HUB_NO_CHANNEL is unset and channelSupported is unknown', async () => {
     const cwd = newCwd();
     saveState(cwd, baseState({ relayUrl: 'http://127.0.0.1:1', lastSeenSeq: 0 }));

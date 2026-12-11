@@ -248,6 +248,9 @@ export class RelayClient {
         let dataLines: string[] = [];
 
         const dispatch = async (): Promise<void> => {
+          // close() may land while earlier events of this chunk are handled:
+          // nothing buffered after that point is dispatched.
+          if (closed) return;
           if (dataLines.length === 0) {
             eventName = 'message';
             return;
@@ -281,7 +284,7 @@ export class RelayClient {
           buffer += decoder.decode(value, { stream: true });
 
           let newlineIndex: number;
-          while ((newlineIndex = buffer.indexOf('\n')) !== -1) {
+          while (!closed && (newlineIndex = buffer.indexOf('\n')) !== -1) {
             const line = buffer.slice(0, newlineIndex).replace(/\r$/, '');
             buffer = buffer.slice(newlineIndex + 1);
 

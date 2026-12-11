@@ -349,11 +349,14 @@ def test_purge_closed_removes_old_closed_rooms_only(store, clock):
     store.unpair(old["peer_id"])
     live = store.create_pairing("Priya", "x")
     clock.advance(10 * 86400)
-    assert store.purge_closed(30) == 0
+    assert store.purge_closed(30) == []
     clock.advance(25 * 86400)
     fresh = store.create_pairing("Quinn", "y")
-    # The closed room and the room nobody joined in 35 days both go.
-    assert store.purge_closed(30) == 2
+    # The closed room and the room nobody joined in 35 days both go, each
+    # with its remaining members so the app can wake their streams.
+    assert sorted(store.purge_closed(30)) == sorted(
+        [(old["pairing_id"], [j["peer_id"]]), (live["pairing_id"], [live["peer_id"]])]
+    )
     assert store.pairing_status(old["pairing_id"]) is None
     assert store.peers_of(old["pairing_id"]) == []
     assert store.db.execute(
@@ -370,9 +373,9 @@ def test_purge_closed_uses_last_message_time(store, clock, update):
     clock.advance(40 * 86400)
     update(a["peer_id"])
     store.unpair(a["peer_id"])
-    assert store.purge_closed(30) == 0
+    assert store.purge_closed(30) == []
     clock.advance(31 * 86400)
-    assert store.purge_closed(30) == 1
+    assert [room for room, _ in store.purge_closed(30)] == [a["pairing_id"]]
 
 
 def test_indexes_created_for_new_and_legacy_dbs(tmp_path):

@@ -143,6 +143,34 @@ function parentPid(pid: number): number | null {
   }
 }
 
+/**
+ * For a long-running hook: returns a check that is false once the Claude
+ * process that started this hook is gone. The host is the hook's parent, or
+ * its grandparent when the hook runs through a shell (`sh -c node ...`). If
+ * the parent dies the hook is re-parented, so process.ppid changing counts as
+ * gone too. A hook whose host is gone must not acknowledge or deliver
+ * messages: nobody would see them, and they would never be shown again.
+ */
+export function hostWatcher(): () => boolean {
+  const parent = process.ppid;
+  let host = parent;
+  // Tests point this at a dead pid to simulate an orphaned hook.
+  const override = Number(process.env.HANDOFF_HUB_HOST_PID);
+  if (Number.isInteger(override) && override > 0) {
+    return () => isAlive(override);
+  }
+  try {
+    const comm = execFileSync('ps', ['-o', 'comm=', '-p', String(parent)], { encoding: 'utf8', timeout: 2000 }).trim();
+    if (/(^|\/)-?(sh|bash|zsh|dash|fish)$/.test(comm)) {
+      const grand = parentPid(parent);
+      if (grand !== null && grand > 1) host = grand;
+    }
+  } catch {
+    // keep the parent as the host
+  }
+  return () => process.ppid === parent && isAlive(host);
+}
+
 const startCache = new Map<number, string | null>();
 
 function processStart(pid: number): string | null {
@@ -398,25 +426,52 @@ export function acquireLock(
     return { owned: false, release: () => {} };
   }
 
-  // Stale (dead owner or unreadable). Replace it atomically: stage a
-  // pid-stamped temp file, re-check the lock still holds the pid we judged
-  // stale, rename over it, then confirm we are the one it names.
-  const tmp = `${lockFile}.${process.pid}.${Date.now()}.tmp`;
+  // A lock file whose creator has not written its pid yet reads as empty:
+  // only call an unreadable lock stale once it is clearly old.
+  if (existingPid === null) {
+    try {
+      if (Date.now() - statSync(lockFile).mtimeMs < 2000) {
+        return { owned: false, release: () => {} };
+      }
+    } catch {
+      // vanished meanwhile: fall through and race for it with 'wx'
+    }
+  }
+
+  // Stale (dead owner or unreadable). Only one process at a time may remove
+  // a stale lock: it holds a short '.takeover' lock (exclusive create), re-reads
+  // the pid under it, and unlinks only if the lock still names the pid judged
+  // stale. Then every contender races for a fresh lock with exclusive create,
+  // so exactly one wins. Renaming over the lock instead let two processes each
+  // replace it and both believe they owned it.
+  const takeover = `${lockFile}.takeover`;
   try {
-    writeFileSync(tmp, ownPid, { mode: 0o600 });
-    if (readPid() !== existingPid) {
-      safeUnlink(tmp);
+    // A takeover lock left by a process that died mid-takeover.
+    if (Date.now() - statSync(takeover).mtimeMs > 10_000) safeUnlink(takeover);
+  } catch {
+    // none present
+  }
+  try {
+    writeFileSync(takeover, ownPid, { flag: 'wx', mode: 0o600 });
+  } catch {
+    return { owned: false, release: () => {} }; // another process is taking over
+  }
+  try {
+    if (existsSync(lockFile)) {
+      if (readPid() !== existingPid) {
+        return { owned: false, release: () => {} }; // taken over meanwhile
+      }
+      safeUnlink(lockFile);
+    }
+    try {
+      writeFileSync(lockFile, ownPid, { flag: 'wx', mode: 0o600 });
+      return owned;
+    } catch {
       return { owned: false, release: () => {} };
     }
-    renameSync(tmp, lockFile);
-  } catch {
-    safeUnlink(tmp);
-    return { owned: false, release: () => {} };
+  } finally {
+    safeUnlink(takeover);
   }
-  if (readPid() === process.pid) {
-    return owned;
-  }
-  return { owned: false, release: () => {} };
 }
 
 function safeUnlink(file: string): void {

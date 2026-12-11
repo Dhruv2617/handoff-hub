@@ -69,4 +69,7 @@ async function main() {
     })
   );
 }
-main().then(() => process.exit(0)).catch(() => process.exit(0));
+function flushThenExit() {
+  process.stdout.write("", () => process.exit(0));
+}
+main().then(flushThenExit).catch(flushThenExit);

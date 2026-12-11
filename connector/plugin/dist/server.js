@@ -3191,8 +3191,8 @@ var require_utils = __commonJS({
       }
       if (bestLength < 2) return hextets.join(":");
       const head = hextets.slice(0, bestStart).join(":");
-      const tail = hextets.slice(bestStart + bestLength).join(":");
-      return head + "::" + tail;
+      const tail2 = hextets.slice(bestStart + bestLength).join(":");
+      return head + "::" + tail2;
     }
     function normalizeIPv6Address(input) {
       const compression = input.indexOf("::");
@@ -20819,6 +20819,7 @@ var RelayClient = class {
         let eventName = "message";
         let dataLines = [];
         const dispatch = async () => {
+          if (closed) return;
           if (dataLines.length === 0) {
             eventName = "message";
             return;
@@ -20850,7 +20851,7 @@ var RelayClient = class {
           backoffMs = 1e3;
           buffer += decoder.decode(value, { stream: true });
           let newlineIndex;
-          while ((newlineIndex = buffer.indexOf("\n")) !== -1) {
+          while (!closed && (newlineIndex = buffer.indexOf("\n")) !== -1) {
             const line = buffer.slice(0, newlineIndex).replace(/\r$/, "");
             buffer = buffer.slice(newlineIndex + 1);
             if (line === "") {
@@ -21083,25 +21084,44 @@ function acquireLock(cwd, kind = "main", sessionId) {
     return { owned: false, release: () => {
     } };
   }
-  const tmp = `${lockFile}.${process.pid}.${Date.now()}.tmp`;
-  try {
-    (0, import_node_fs.writeFileSync)(tmp, ownPid, { mode: 384 });
-    if (readPid() !== existingPid) {
-      safeUnlink(tmp);
-      return { owned: false, release: () => {
-      } };
+  if (existingPid === null) {
+    try {
+      if (Date.now() - (0, import_node_fs.statSync)(lockFile).mtimeMs < 2e3) {
+        return { owned: false, release: () => {
+        } };
+      }
+    } catch {
     }
-    (0, import_node_fs.renameSync)(tmp, lockFile);
+  }
+  const takeover = `${lockFile}.takeover`;
+  try {
+    if (Date.now() - (0, import_node_fs.statSync)(takeover).mtimeMs > 1e4) safeUnlink(takeover);
   } catch {
-    safeUnlink(tmp);
+  }
+  try {
+    (0, import_node_fs.writeFileSync)(takeover, ownPid, { flag: "wx", mode: 384 });
+  } catch {
     return { owned: false, release: () => {
     } };
   }
-  if (readPid() === process.pid) {
-    return owned;
+  try {
+    if ((0, import_node_fs.existsSync)(lockFile)) {
+      if (readPid() !== existingPid) {
+        return { owned: false, release: () => {
+        } };
+      }
+      safeUnlink(lockFile);
+    }
+    try {
+      (0, import_node_fs.writeFileSync)(lockFile, ownPid, { flag: "wx", mode: 384 });
+      return owned;
+    } catch {
+      return { owned: false, release: () => {
+      } };
+    }
+  } finally {
+    safeUnlink(takeover);
   }
-  return { owned: false, release: () => {
-  } };
 }
 function safeUnlink(file) {
   try {
@@ -21367,6 +21387,20 @@ function absorbPart(state, msg, now = Date.now()) {
   const next = Object.keys(partials).length > 0 ? { ...state, partials } : { ...state, partials: void 0 };
   return { state: { ...next, lastSeenSeq: Math.max(state.lastSeenSeq, msg.seq) }, messages: out };
 }
+function expiredGroups(state, now = Date.now()) {
+  const out = [];
+  for (const [key, p] of Object.entries(state.partials ?? {})) {
+    if (now - p.createdAt > PARTIAL_TTL_MS) {
+      out.push({ key, message: join(p) });
+    }
+  }
+  return out;
+}
+function dropPartial(state, key) {
+  const partials = { ...state.partials ?? {} };
+  delete partials[key];
+  return Object.keys(partials).length > 0 ? { ...state, partials } : { ...state, partials: void 0 };
+}
 function flushExpired(state, now = Date.now()) {
   const partials = { ...state.partials ?? {} };
   const out = [];
@@ -21381,6 +21415,17 @@ function flushExpired(state, now = Date.now()) {
   }
   const next = Object.keys(partials).length > 0 ? { ...state, partials } : { ...state, partials: void 0 };
   return { state: next, messages: out };
+}
+
+// src/deliver-mutex.ts
+var tail = Promise.resolve();
+function withDeliverMutex(fn) {
+  const run = tail.then(fn);
+  tail = run.then(
+    () => void 0,
+    () => void 0
+  );
+  return run;
 }
 
 // src/schema.ts
@@ -21528,6 +21573,17 @@ function buildTools(deps) {
     const next = fn(cur);
     deps.save(next);
     return next;
+  };
+  const setStatusIdempotent = async (msgId, status, reason) => {
+    try {
+      await deps.client().setStatus(msgId, status, reason);
+      return false;
+    } catch (e) {
+      if (e instanceof RelayError && e.code === "already_set") {
+        return true;
+      }
+      throw e;
+    }
   };
   function guard(needsState, fn) {
     return async (args) => {
@@ -21817,28 +21873,35 @@ Question sent to ${who}.` + sayWhatYouSent(who, `what you asked ${who}.`);
             lines.push("Another delivery of new messages is running right now; they will appear on their own. Call inbox again in a moment if they do not.");
           }
           if (dlock.owned) try {
-            const flushed = flushExpired(deps.state() ?? state);
-            for (const whole of flushed.messages) {
-              const cur = deps.state() ?? state;
-              await acknowledge(deps.client(), cur, whole);
-              const name = cur.peers[whole.from_peer]?.name ?? "a room member";
-              delivered.push(formatPush(whole, { mode: cur.mode, partnerName: name }).content);
-            }
-            if (flushed.messages.length > 0) {
-              mutate((st) => flushed.messages.reduce((acc, whole) => applyIncoming(acc, whole).state, flushExpired(st).state));
-            }
-            for (const msg of unseen) {
-              const cur = deps.state() ?? state;
-              if (msg.seq <= cur.lastSeenSeq) continue;
-              const absorbed = absorbPart(cur, msg);
-              for (const whole of absorbed.messages) {
-                await acknowledge(deps.client(), cur, whole);
+            await withDeliverMutex(async () => {
+              for (const { key, message: whole } of expiredGroups(deps.state() ?? state)) {
+                if (!deps.state()?.partials?.[key]) continue;
+                await acknowledge(deps.client(), deps.state() ?? state, whole);
+                const cur = deps.state();
+                if (!cur?.partials?.[key]) continue;
                 const name = cur.peers[whole.from_peer]?.name ?? "a room member";
                 const { resumeIds } = applyIncoming(cur, whole);
                 delivered.push(formatPush(whole, { mode: cur.mode, partnerName: name, resumeIds }).content);
+                mutate((st) => applyIncoming(dropPartial(st, key), whole).state);
               }
-              mutate((st) => absorbed.messages.reduce((acc, whole) => applyIncoming(acc, whole).state, absorbPart(st, msg).state));
-            }
+              for (const msg of unseen) {
+                const cur = deps.state() ?? state;
+                if (msg.seq <= cur.lastSeenSeq) continue;
+                const absorbed = absorbPart(cur, msg);
+                let running = absorbed.state;
+                const texts = [];
+                for (const whole of absorbed.messages) {
+                  await acknowledge(deps.client(), cur, whole);
+                  const name = cur.peers[whole.from_peer]?.name ?? "a room member";
+                  const applied = applyIncoming(running, whole);
+                  running = applied.state;
+                  texts.push(formatPush(whole, { mode: cur.mode, partnerName: name, resumeIds: applied.resumeIds }).content);
+                }
+                if ((deps.state() ?? state).lastSeenSeq >= msg.seq) continue;
+                delivered.push(...texts);
+                mutate((st) => absorbed.messages.reduce((acc, whole) => applyIncoming(acc, whole).state, absorbPart(st, msg).state));
+              }
+            });
           } finally {
             if (dlock.owned) dlock.release();
           }
@@ -21943,7 +22006,7 @@ Question sent to ${who}.` + sayWhatYouSent(who, `what you asked ${who}.`);
         if (!pendingMsg) {
           return `No pending message with id ${args.msg_id}.`;
         }
-        await deps.client().setStatus(args.msg_id, "accepted", void 0);
+        await setStatusIdempotent(args.msg_id, "accepted", void 0);
         const after = mutate((cur) => {
           const { [args.msg_id]: _removed, ...rest } = cur.pending;
           return { ...cur, pending: rest };
@@ -21962,12 +22025,12 @@ Question sent to ${who}.` + sayWhatYouSent(who, `what you asked ${who}.`);
         if (!pendingMsg) {
           return `No pending message with id ${args.msg_id}.`;
         }
-        await deps.client().setStatus(args.msg_id, "rejected", args.reason);
+        const already = await setStatusIdempotent(args.msg_id, "rejected", args.reason);
         mutate((cur) => {
           const { [args.msg_id]: _removed, ...rest } = cur.pending;
           return { ...cur, pending: rest };
         });
-        return `Rejected message ${args.msg_id}.`;
+        return already ? `Message ${args.msg_id} already had a status on the relay (set earlier); removed it from your pending list.` : `Rejected message ${args.msg_id}.`;
       })
     },
     {
@@ -21975,10 +22038,12 @@ Question sent to ${who}.` + sayWhatYouSent(who, `what you asked ${who}.`);
       description: "Unpair and clear local session state.",
       inputSchema: external_exports.object({}),
       handler: guard(true, async () => {
+        deps.beforeUnpair?.();
         try {
           await deps.client().unpair();
         } catch (e) {
           if (!(e instanceof RelayError && (e.status === 401 || e.status === 404))) {
+            deps.unpairFailed?.();
             throw e;
           }
         }
@@ -22007,6 +22072,15 @@ function startChannel(deps) {
   };
   let queue = Promise.resolve();
   let stopped = false;
+  const startPairing = deps.getState().pairingId;
+  const currentPairing = () => {
+    try {
+      return deps.getState().pairingId;
+    } catch {
+      return void 0;
+    }
+  };
+  const live = () => !stopped && currentPairing() === startPairing;
   const onMessage = (msg) => {
     const run = queue.then(() => handleMessage(msg));
     queue = run.catch((err) => {
@@ -22014,63 +22088,60 @@ function startChannel(deps) {
     });
     return run;
   };
+  const deliverExpired = async (now, mode) => {
+    for (const { key, message: whole } of expiredGroups(deps.getState(), now)) {
+      const stillThere = () => live() && Boolean(deps.getState().partials?.[key]);
+      if (!stillThere()) continue;
+      await acknowledge(deps.client, { ...deps.getState(), mode }, whole);
+      if (!stillThere()) continue;
+      const cur = deps.getState();
+      const partnerName = cur.peers[whole.from_peer]?.name ?? "a room member";
+      const { resumeIds } = applyIncoming({ ...cur, mode }, whole, now);
+      await deps.push(formatPush(whole, { mode, partnerName, resumeIds }));
+      update(
+        (s) => s.pairingId === startPairing ? { ...applyIncoming({ ...dropPartial(s, key), mode }, whole, now).state, mode: s.mode } : s
+      );
+    }
+  };
   const handleMessage = async (msg) => {
-    if (stopped) return;
-    const pairingId = deps.getState().pairingId;
-    if (msg.seq <= deps.getState().lastSeenSeq) {
+    if (!live() || msg.seq <= deps.getState().lastSeenSeq) {
       return;
     }
     try {
       const me = await deps.client.me();
       const relayMode = me.peer?.mode;
-      if (relayMode && relayMode !== deps.getState().mode && deps.getState().pairingId === pairingId) {
+      if (relayMode && live() && relayMode !== deps.getState().mode) {
         update((s) => ({ ...s, mode: relayMode }));
       }
     } catch {
     }
-    const now = Date.now();
-    const mode = deps.getState().mode;
-    const sameRoom = () => deps.getState().pairingId === pairingId;
-    const withMode = (s, whole) => ({
-      ...applyIncoming({ ...s, mode }, whole, now).state,
-      mode: s.mode
-    });
-    const absorbed = absorbPart(deps.getState(), msg, now);
-    if (absorbed.messages.length === 0) {
-      update((s) => s.pairingId === pairingId ? absorbPart(s, msg, now).state : s);
-      return;
-    }
-    for (const whole of absorbed.messages) {
-      if (!sameRoom()) return;
+    await withDeliverMutex(async () => {
+      if (!live() || msg.seq <= deps.getState().lastSeenSeq) return;
+      const now = Date.now();
+      const mode = deps.getState().mode;
+      await deliverExpired(now, mode);
+      if (!live() || msg.seq <= deps.getState().lastSeenSeq) return;
+      const absorbed = absorbPart(deps.getState(), msg, now);
+      const whole = absorbed.messages[absorbed.messages.length - 1];
+      if (!whole) {
+        update((s) => s.pairingId === startPairing ? absorbPart(s, msg, now).state : s);
+        return;
+      }
       await acknowledge(deps.client, { ...deps.getState(), mode }, whole);
-      const before = deps.getState();
-      if (before.pairingId !== pairingId) return;
-      const partnerName = before.peers[whole.from_peer]?.name ?? "a room member";
-      const { resumeIds } = applyIncoming({ ...before, mode }, whole, now);
-      const formatted = formatPush(whole, { mode, partnerName, resumeIds });
-      await deps.push(formatted);
-    }
-    update(
-      (s) => s.pairingId === pairingId ? absorbed.messages.reduce((st, whole) => withMode(st, whole), absorbPart(s, msg, now).state) : s
-    );
-  };
-  const flushStale = async () => {
-    if (stopped) return;
-    const pairingId = deps.getState().pairingId;
-    const flushed = flushExpired(deps.getState());
-    for (const whole of flushed.messages) {
-      const st = deps.getState();
-      if (st.pairingId !== pairingId) return;
-      await acknowledge(deps.client, st, whole);
-      const partnerName = st.peers[whole.from_peer]?.name ?? "a room member";
-      await deps.push(formatPush(whole, { mode: st.mode, partnerName }));
-    }
-    if (flushed.messages.length > 0) {
+      if (!live() || msg.seq <= deps.getState().lastSeenSeq) return;
+      const cur = deps.getState();
+      const partnerName = cur.peers[whole.from_peer]?.name ?? "a room member";
+      const { resumeIds } = applyIncoming({ ...cur, mode }, whole, now);
+      await deps.push(formatPush(whole, { mode, partnerName, resumeIds }));
       update(
-        (s) => s.pairingId === pairingId ? flushed.messages.reduce((st, whole) => applyIncoming(st, whole).state, flushExpired(s).state) : s
+        (s) => s.pairingId === startPairing ? { ...applyIncoming({ ...absorbPart(s, msg, now).state, mode }, whole, now).state, mode: s.mode } : s
       );
-    }
+    });
   };
+  const flushStale = () => withDeliverMutex(async () => {
+    if (!live()) return;
+    await deliverExpired(Date.now(), deps.getState().mode);
+  });
   const backfill = async () => {
     try {
       let after = deps.getState().lastSeenSeq;
@@ -22089,10 +22160,16 @@ function startChannel(deps) {
     }
   };
   const onUnpaired = () => {
-    deps.onUnpaired?.();
-    void deps.push({ content: "Your partner disconnected (unpaired).", meta: {} });
+    if (!live()) return;
+    queue = queue.then(() => {
+      if (!live()) return;
+      deps.onUnpaired?.();
+      void deps.push({ content: "Your partner disconnected (unpaired).", meta: {} }).catch(() => {
+      });
+    });
   };
   const onPaired = (peer) => {
+    if (!live()) return;
     const known = deps.getState().peers[peer.id];
     if (known && known.name === peer.name && known.role === peer.role) {
       return;
@@ -22100,6 +22177,7 @@ function startChannel(deps) {
     update((s) => ({ ...s, peers: { ...s.peers, [peer.id]: { name: peer.name, role: peer.role } } }));
   };
   const onLeft = (peerId) => {
+    if (!live()) return;
     if (!(peerId in deps.getState().peers)) {
       return;
     }
@@ -22122,6 +22200,7 @@ function startChannel(deps) {
       for (const p of me.peers) {
         peers[p.id] = { name: p.name, role: p.role };
       }
+      if (!live()) return;
       update(
         (current) => current.pairingId === pairingId ? { ...current, peers, mode: me.peer?.mode ?? current.mode } : current
       );
@@ -22285,7 +22364,9 @@ function createServer(opts = {}) {
     cwd,
     sessionId,
     owned: () => lock.owned,
-    onUnpaired: cleanupUnpaired
+    onUnpaired: cleanupUnpaired,
+    beforeUnpair: stopChannel,
+    unpairFailed: restartChannel
   });
   const toolsByName = new Map(tools.map((t) => [t.name, t]));
   for (const name of ["pair_create", "pair_join"]) {

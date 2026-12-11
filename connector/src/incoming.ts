@@ -167,6 +167,28 @@ export function absorbPart(
 }
 
 /**
+ * Like flushExpired, but one entry per expired group with the key it is
+ * stored under, so a caller can hand them out one at a time and persist
+ * after each (dropPartial), re-checking the group is still there first.
+ */
+export function expiredGroups(state: SessionState, now: number = Date.now()): Array<{ key: string; message: Message }> {
+  const out: Array<{ key: string; message: Message }> = [];
+  for (const [key, p] of Object.entries(state.partials ?? {})) {
+    if (now - p.createdAt > PARTIAL_TTL_MS) {
+      out.push({ key, message: join(p) });
+    }
+  }
+  return out;
+}
+
+/** The state without one stored split-message group. */
+export function dropPartial(state: SessionState, key: string): SessionState {
+  const partials = { ...(state.partials ?? {}) };
+  delete partials[key];
+  return Object.keys(partials).length > 0 ? { ...state, partials } : { ...state, partials: undefined };
+}
+
+/**
  * Show split-message groups whose missing parts never came (older than the
  * part TTL) even when no new message arrives to trigger absorbPart: returns
  * them joined, with the [INCOMPLETE] note, and the state without them.

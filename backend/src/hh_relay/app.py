@@ -162,7 +162,12 @@ def create_app(
         ack_limiter.sweep()
         sweep_events()
         if run_retention:
-            store.purge_closed(retention_days)
+            # Same wake-up as the admin delete route: a member still parked on
+            # a deleted room's stream or wait must hear that it is gone.
+            for pairing_id, member_ids in store.purge_closed(retention_days):
+                for member_id in member_ids:
+                    notify_unpaired(member_id)
+                close_room(pairing_id)
 
     async def maintenance_loop() -> None:
         tick = 0
@@ -300,6 +305,21 @@ def create_app(
         if scheme.lower() != "bearer" or not token:
             raise HTTPException(status_code=401, detail={"error": "unauthorized"})
         peer = store.authenticate(token)
+        if peer is None:
+            raise HTTPException(status_code=401, detail={"error": "unauthorized"})
+        return peer
+
+    async def auth_read(request: Request):
+        """Read-only auth for the routes that hand out messages (list, wait,
+        stream) and for acks. Unlike auth it also accepts a member of a closed
+        room whose row still exists, so a member whose stream was down when
+        its partner sent a last message and left can still collect it. Those
+        routes then report unpaired/401 once nothing is left to hand out."""
+        authorization = request.headers.get("authorization", "")
+        scheme, _, token = authorization.partition(" ")
+        if scheme.lower() != "bearer" or not token:
+            raise HTTPException(status_code=401, detail={"error": "unauthorized"})
+        peer = store.authenticate_read(token)
         if peer is None:
             raise HTTPException(status_code=401, detail={"error": "unauthorized"})
         return peer
@@ -455,12 +475,16 @@ def create_app(
         after_seq: int = 0,
         limit: int = Query(default=100, ge=1, le=1000),
         include_own: bool = False,
-        peer=Depends(auth),
+        peer=Depends(auth_read),
     ):
-        return [m.model_dump() for m in store.list_for(peer["id"], after_seq, limit, include_own)]
+        msgs = store.list_for(peer["id"], after_seq, limit, include_own)
+        if not msgs and peer["pairing_status"] == "closed":
+            # Room closed and nothing left to collect: answer as auth would.
+            raise HTTPException(status_code=401, detail={"error": "unauthorized"})
+        return [m.model_dump() for m in msgs]
 
     @app.get("/v1/messages/wait")
-    async def wait_messages_route(after_seq: int = 0, timeout: float = 30, peer=Depends(auth)):
+    async def wait_messages_route(after_seq: int = 0, timeout: float = 30, peer=Depends(auth_read)):
         timeout = 0 if math.isnan(timeout) else max(0, min(timeout, MAX_WAIT_TIMEOUT))
         loop = asyncio.get_event_loop()
         deadline = loop.time() + timeout
@@ -490,7 +514,12 @@ def create_app(
             close_wait(peer_id)
 
     @app.post("/v1/messages/{msg_id}/status", status_code=204)
-    async def set_status_route(msg_id: str, body: _StatusBody, peer=Depends(auth)):
+    async def set_status_route(msg_id: str, body: _StatusBody, peer=Depends(auth_read)):
+        # In a closed room only an accept (the connector's ack of a final
+        # message it just collected) is allowed; a reject would send a new
+        # message into a room that is gone.
+        if peer["pairing_status"] == "closed" and body.status != "accepted":
+            raise HTTPException(status_code=401, detail={"error": "unauthorized"})
         # Accepting is how a receiver acknowledges what it was sent: it must
         # never share the sender budget, or a busy receiver hits 429 on acks
         # and its incoming stream stalls redelivering the same message. Only a
@@ -535,7 +564,11 @@ def create_app(
     @app.delete("/v1/me/pairing", status_code=204)
     async def unpair_route(peer=Depends(auth)):
         others = store.others_of(peer["id"])
-        store.unpair(peer["id"])
+        released = store.unpair(peer["id"])
+        # Askers whose direct questions to this peer can no longer be
+        # answered get a 'rejected' message, before any unpaired signal.
+        for message in released:
+            _notify_recipients(peer["id"], message)
         for other in others:
             notify_unpaired(other["id"])
         notify_unpaired(peer["id"])
@@ -582,7 +615,7 @@ def create_app(
         )
 
     @app.get("/v1/stream")
-    async def stream_route(request: Request, after_seq: int = 0, peer=Depends(auth)):
+    async def stream_route(request: Request, after_seq: int = 0, peer=Depends(auth_read)):
         peer_id = peer["id"]
         last_event_id = request.headers.get("last-event-id")
         if last_event_id is not None:
@@ -638,22 +671,24 @@ def create_app(
                     # simply keep waiting for a partner to join (notify_joined
                     # wakes it when that happens) or for the pairing to close.
                     status = store.pairing_status_for_peer(peer_id)
-                    if status == "closed" or status is None:
-                        yield {"event": "unpaired", "data": ""}
-                        return
-                    current = store.others_of(peer_id)
-                    current_ids = {o["id"] for o in current}
-                    for o in current:
-                        if o["id"] not in known:
-                            known.add(o["id"])
-                            yield {
-                                "event": "paired",
-                                "id": str(last_seq),
-                                "data": json.dumps(_peer_public(o)),
-                            }
-                    for gone in sorted(known - current_ids):
-                        known.discard(gone)
-                        yield {"event": "left", "id": str(last_seq), "data": gone}
+                    closed = status == "closed" or status is None
+                    if not closed:
+                        current = store.others_of(peer_id)
+                        current_ids = {o["id"] for o in current}
+                        for o in current:
+                            if o["id"] not in known:
+                                known.add(o["id"])
+                                yield {
+                                    "event": "paired",
+                                    "id": str(last_seq),
+                                    "data": json.dumps(_peer_public(o)),
+                                }
+                        for gone in sorted(known - current_ids):
+                            known.discard(gone)
+                            yield {"event": "left", "id": str(last_seq), "data": gone}
+                    # Hand out pending messages before reporting 'unpaired': a
+                    # last message sent just before the partner left must not
+                    # be lost (the wait route does the same).
                     pending = store.list_for(peer_id, last_seq)
                     if pending:
                         for m in pending:
@@ -664,6 +699,9 @@ def create_app(
                                 "data": m.model_dump_json(),
                             }
                         continue
+                    if closed:
+                        yield {"event": "unpaired", "data": ""}
+                        return
                     await ev.wait()
             finally:
                 close_stream(peer_id)
@@ -689,9 +727,11 @@ def create_app(
     async def admin_remove_peer_route(peer_id: str, _admin=Depends(require_admin)):
         pairing_id = store.pairing_id_of_peer(peer_id)
         members = store.peers_of(pairing_id) if pairing_id else []
-        removed = store.admin_remove_peer(peer_id)
-        if not removed:
+        released = store.admin_remove_peer(peer_id)
+        if released is None:
             raise HTTPException(status_code=404, detail={"error": "peer_not_found"})
+        for message in released:
+            _notify_recipients(peer_id, message)
         for member in members:
             notify_unpaired(member["id"])
         if store.pairing_status(pairing_id) in (None, "closed"):

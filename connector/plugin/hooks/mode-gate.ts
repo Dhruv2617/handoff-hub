@@ -51,11 +51,17 @@ async function main(): Promise<void> {
   emit('allow', 'Not switching to auto mode.');
 }
 
+// process.exit() right after a write to a pipe can drop output not yet
+// flushed. An empty write's callback runs once everything before it is out.
+function flushThenExit(): void {
+  process.stdout.write('', () => process.exit(0));
+}
+
 main()
-  .then(() => process.exit(0))
+  .then(flushThenExit)
   .catch(() => {
     // Any error: fail safe and ask, rather than silently allowing or
     // crashing the PreToolUse hook.
     emit('ask', 'Handoff Hub mode gate hit an error; confirm manually.');
-    process.exit(0);
+    flushThenExit();
   });

@@ -3,7 +3,8 @@ import { RelayClient, RelayError } from './relay-client.js';
 import { newUlid } from './ids.js';
 import { parsePart, partMarker, splitText } from './chunk.js';
 import { SHOW_WORK_HINT, UNTRUSTED_HEADER, UNTRUSTED_FOOTER, formatPush, sanitizeName, wrapUntrusted } from './format.js';
-import { absorbPart, acknowledge, applyIncoming, flushExpired, registerWait } from './incoming.js';
+import { absorbPart, acknowledge, applyIncoming, dropPartial, expiredGroups, flushExpired, registerWait } from './incoming.js';
+import { withDeliverMutex } from './deliver-mutex.js';
 import { Mode, Role, type Message, type SendInput } from './schema.js';
 import { acquireLock, defaultRelayUrl, stateFile, viewerUrl, type SessionState } from './state.js';
 
@@ -36,6 +37,10 @@ export type ToolDeps = {
    * resurrect the file from stale in-memory state.
    */
   onUnpaired?(): void;
+  /** Optional: called by the unpair tool before it asks the relay (server.ts stops the channel). */
+  beforeUnpair?(): void;
+  /** Optional: the relay refused the unpair; undo beforeUnpair (server.ts restarts the channel). */
+  unpairFailed?(): void;
 };
 
 const FEATURE_ID_PATTERN = /^[A-Za-z0-9._-]+$/;
@@ -174,6 +179,26 @@ export function buildTools(deps: ToolDeps): Tool[] {
     const next = fn(cur);
     deps.save(next);
     return next;
+  };
+
+  // accept/reject: 'already_set' means the relay already has a status for
+  // this message (an earlier call landed, or another path acknowledged it).
+  // Treat it as done so the entry does not stay stuck in pending forever.
+  // Returns true when the relay had it already.
+  const setStatusIdempotent = async (
+    msgId: string,
+    status: 'accepted' | 'rejected',
+    reason: string | undefined
+  ): Promise<boolean> => {
+    try {
+      await deps.client().setStatus(msgId, status, reason);
+      return false;
+    } catch (e) {
+      if (e instanceof RelayError && e.code === 'already_set') {
+        return true;
+      }
+      throw e;
+    }
   };
 
   function guard(needsState: boolean, fn: (s: SessionState | null, args: any) => Promise<string>) {
@@ -497,30 +522,43 @@ export function buildTools(deps: ToolDeps): Tool[] {
           if (!dlock.owned) {
             lines.push('Another delivery of new messages is running right now; they will appear on their own. Call inbox again in a moment if they do not.');
           }
+          // The in-process mutex keeps the channel (same process, no file
+          // lock) from pushing a message this call is delivering, and back.
           if (dlock.owned) try {
-            // Split messages whose missing parts never came: show what arrived.
-            const flushed = flushExpired(deps.state() ?? state);
-            for (const whole of flushed.messages) {
-              const cur = deps.state() ?? state;
-              await acknowledge(deps.client(), cur, whole);
-              const name = cur.peers[whole.from_peer]?.name ?? 'a room member';
-              delivered.push(formatPush(whole, { mode: cur.mode, partnerName: name }).content);
-            }
-            if (flushed.messages.length > 0) {
-              mutate((st) => flushed.messages.reduce((acc, whole) => applyIncoming(acc, whole).state, flushExpired(st).state));
-            }
-            for (const msg of unseen) {
-              const cur = deps.state() ?? state;
-              if (msg.seq <= cur.lastSeenSeq) continue;
-              const absorbed = absorbPart(cur, msg);
-              for (const whole of absorbed.messages) {
-                await acknowledge(deps.client(), cur, whole);
+            await withDeliverMutex(async () => {
+              // Split messages whose missing parts never came: show what arrived.
+              // One group at a time, saved after each, re-checked after each await.
+              for (const { key, message: whole } of expiredGroups(deps.state() ?? state)) {
+                if (!deps.state()?.partials?.[key]) continue;
+                await acknowledge(deps.client(), deps.state() ?? state, whole);
+                const cur = deps.state();
+                if (!cur?.partials?.[key]) continue;
                 const name = cur.peers[whole.from_peer]?.name ?? 'a room member';
                 const { resumeIds } = applyIncoming(cur, whole);
                 delivered.push(formatPush(whole, { mode: cur.mode, partnerName: name, resumeIds }).content);
+                mutate((st) => applyIncoming(dropPartial(st, key), whole).state);
               }
-              mutate((st) => absorbed.messages.reduce((acc, whole) => applyIncoming(acc, whole).state, absorbPart(st, msg).state));
-            }
+              for (const msg of unseen) {
+                const cur = deps.state() ?? state;
+                if (msg.seq <= cur.lastSeenSeq) continue;
+                const absorbed = absorbPart(cur, msg);
+                // Carry the state through the batch, so each message's
+                // "all answers are here" notice sees the answers before it.
+                let running = absorbed.state;
+                const texts: string[] = [];
+                for (const whole of absorbed.messages) {
+                  await acknowledge(deps.client(), cur, whole);
+                  const name = cur.peers[whole.from_peer]?.name ?? 'a room member';
+                  const applied = applyIncoming(running, whole);
+                  running = applied.state;
+                  texts.push(formatPush(whole, { mode: cur.mode, partnerName: name, resumeIds: applied.resumeIds }).content);
+                }
+                // Shown by someone else while this call awaited the relay.
+                if ((deps.state() ?? state).lastSeenSeq >= msg.seq) continue;
+                delivered.push(...texts);
+                mutate((st) => absorbed.messages.reduce((acc, whole) => applyIncoming(acc, whole).state, absorbPart(st, msg).state));
+              }
+            });
           } finally {
             if (dlock.owned) dlock.release();
           }
@@ -647,7 +685,7 @@ export function buildTools(deps: ToolDeps): Tool[] {
         if (!pendingMsg) {
           return `No pending message with id ${args.msg_id}.`;
         }
-        await deps.client().setStatus(args.msg_id, 'accepted', undefined);
+        await setStatusIdempotent(args.msg_id, 'accepted', undefined);
         const after = mutate((cur) => {
           const { [args.msg_id]: _removed, ...rest } = cur.pending;
           return { ...cur, pending: rest };
@@ -666,12 +704,14 @@ export function buildTools(deps: ToolDeps): Tool[] {
         if (!pendingMsg) {
           return `No pending message with id ${args.msg_id}.`;
         }
-        await deps.client().setStatus(args.msg_id, 'rejected', args.reason);
+        const already = await setStatusIdempotent(args.msg_id, 'rejected', args.reason);
         mutate((cur) => {
           const { [args.msg_id]: _removed, ...rest } = cur.pending;
           return { ...cur, pending: rest };
         });
-        return `Rejected message ${args.msg_id}.`;
+        return already
+          ? `Message ${args.msg_id} already had a status on the relay (set earlier); removed it from your pending list.`
+          : `Rejected message ${args.msg_id}.`;
       }),
     },
     {
@@ -679,6 +719,10 @@ export function buildTools(deps: ToolDeps): Tool[] {
       description: 'Unpair and clear local session state.',
       inputSchema: z.object({}),
       handler: guard(true, async () => {
+        // The relay notifies this member's own stream before it answers, so
+        // stop listening first: otherwise the channel reports our own unpair
+        // as "Your partner disconnected".
+        deps.beforeUnpair?.();
         try {
           await deps.client().unpair();
         } catch (e) {
@@ -687,6 +731,7 @@ export function buildTools(deps: ToolDeps): Tool[] {
           // there, so still clear local state instead of leaving the session
           // stuck "paired" with a dead token.
           if (!(e instanceof RelayError && (e.status === 401 || e.status === 404))) {
+            deps.unpairFailed?.();
             throw e;
           }
         }

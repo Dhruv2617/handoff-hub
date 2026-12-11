@@ -163,7 +163,16 @@ def handle_set_mode(pairing_id: str, payload: dict, conn, put_fn) -> tuple[int, 
     return (200, {"mode": mode}) if status == 204 else (status, body)
 
 
-ONLINE_WINDOW_SECONDS = 60
+# The relay stamps last_seen every 20 s (app.PRESENCE_INTERVAL) for members
+# who are listening: two missed stamps plus slack means they stopped.
+# index.html and room.html use the same window (they read p.online from here).
+ONLINE_WINDOW_SECONDS = 45
+
+
+def mark_online(peers: list[dict], now: float | None = None) -> None:
+    now = time.time() if now is None else now
+    for p in peers:
+        p["online"] = bool(p["last_seen"]) and now - float(p["last_seen"]) < ONLINE_WINDOW_SECONDS
 
 
 def fetch_room_state(conn, pairing_id: str) -> dict:
@@ -190,10 +199,7 @@ def fetch_room_state(conn, pairing_id: str) -> dict:
     for m in messages:
         m["from_name"] = names.get(m["from_peer"], m["from_peer"])
         m["to_name"] = names.get(m["to_peer"], m["to_peer"])
-    # The relay stamps last_seen every 20 s for members who are listening.
-    now = time.time()
-    for p in peers:
-        p["online"] = bool(p["last_seen"]) and now - float(p["last_seen"]) < ONLINE_WINDOW_SECONDS
+    mark_online(peers)
     return {"peers": peers, "messages": messages}
 
 
@@ -203,36 +209,43 @@ def handle_room_state(pairing_id: str, view_token: str, conn) -> tuple[int, dict
     return 200, fetch_room_state(conn, pairing_id)
 
 
+def fetch_state_from(conn) -> dict:
+    """The open dashboard's data: rooms and members only. It is served to
+    anyone, so no message text or question content is included (index.html
+    renders neither); room pages fetch their own room with a view token."""
+    conn.row_factory = sqlite3.Row
+    pairings = [
+        dict(r)
+        for r in conn.execute(
+            "SELECT p.id AS id, p.status AS status, p.created_at AS created_at,"
+            " (SELECT COUNT(*) FROM messages m WHERE m.pairing_id = p.id) AS message_count,"
+            " (SELECT MAX(created_at) FROM messages m WHERE m.pairing_id = p.id) AS last_activity"
+            " FROM pairings p ORDER BY p.created_at DESC"
+        )
+    ]
+    peers = [
+        dict(r)
+        for r in conn.execute(
+            "SELECT id, pairing_id, name, role, prefix, mode, last_seen, delivery FROM peers ORDER BY rowid"
+        )
+    ]
+    mark_online(peers)
+    return {"pairings": pairings, "peers": peers}
+
+
 def fetch_state() -> dict:
     conn = sqlite3.connect(f"file:{DB_PATH}?mode=ro", uri=True)
-    conn.row_factory = sqlite3.Row
     try:
-        pairings = [dict(r) for r in conn.execute("SELECT * FROM pairings ORDER BY created_at DESC")]
-        peers = [dict(r) for r in conn.execute("SELECT id, pairing_id, name, role, prefix, mode, last_seen, delivery FROM peers")]
-        names = {p["id"]: p["name"] for p in peers}
-
-        messages = [
-            dict(r)
-            for r in conn.execute(
-                "SELECT msg_id, pairing_id, feature_id, from_peer, to_peer, seq, type, "
-                "text, question_id, in_reply_to, status, created_at FROM messages "
-                "ORDER BY created_at DESC LIMIT 200"
-            )
-        ]
-        for m in messages:
-            m["from_name"] = names.get(m["from_peer"], m["from_peer"])
-            m["to_name"] = names.get(m["to_peer"], m["to_peer"])
-
-        questions = [dict(r) for r in conn.execute("SELECT * FROM questions")]
-        for q in questions:
-            q["asked_by_name"] = names.get(q["asked_by"], q["asked_by"])
-
-        return {"pairings": pairings, "peers": peers, "messages": messages, "questions": questions}
+        return fetch_state_from(conn)
     finally:
         conn.close()
 
 
 class Handler(BaseHTTPRequestHandler):
+    # Socket timeout per request: a client that declares a Content-Length and
+    # sends fewer bytes would otherwise hold a server thread forever.
+    timeout = 15
+
     def log_message(self, fmt, *args):
         pass
 
@@ -264,7 +277,7 @@ class Handler(BaseHTTPRequestHandler):
         if path_only == "/api/state":
             try:
                 self._json_response(200, fetch_state())
-            except sqlite3.OperationalError as exc:
+            except sqlite3.Error as exc:
                 self._json_response(503, {"error": str(exc)})
             return
 

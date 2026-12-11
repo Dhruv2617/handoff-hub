@@ -213,6 +213,8 @@ export function createServer(opts: { cwd?: string } = {}): HandoffHubServer {
     sessionId,
     owned: () => lock.owned,
     onUnpaired: cleanupUnpaired,
+    beforeUnpair: stopChannel,
+    unpairFailed: restartChannel,
   });
 
   // pair_create/pair_join write fresh session state via `save`, which above

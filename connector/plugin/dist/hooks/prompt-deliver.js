@@ -226,25 +226,44 @@ function acquireLock(cwd, kind = "main", sessionId) {
     return { owned: false, release: () => {
     } };
   }
-  const tmp = `${lockFile}.${process.pid}.${Date.now()}.tmp`;
-  try {
-    (0, import_node_fs.writeFileSync)(tmp, ownPid, { mode: 384 });
-    if (readPid() !== existingPid) {
-      safeUnlink(tmp);
-      return { owned: false, release: () => {
-      } };
+  if (existingPid === null) {
+    try {
+      if (Date.now() - (0, import_node_fs.statSync)(lockFile).mtimeMs < 2e3) {
+        return { owned: false, release: () => {
+        } };
+      }
+    } catch {
     }
-    (0, import_node_fs.renameSync)(tmp, lockFile);
+  }
+  const takeover = `${lockFile}.takeover`;
+  try {
+    if (Date.now() - (0, import_node_fs.statSync)(takeover).mtimeMs > 1e4) safeUnlink(takeover);
   } catch {
-    safeUnlink(tmp);
+  }
+  try {
+    (0, import_node_fs.writeFileSync)(takeover, ownPid, { flag: "wx", mode: 384 });
+  } catch {
     return { owned: false, release: () => {
     } };
   }
-  if (readPid() === process.pid) {
-    return owned;
+  try {
+    if ((0, import_node_fs.existsSync)(lockFile)) {
+      if (readPid() !== existingPid) {
+        return { owned: false, release: () => {
+        } };
+      }
+      safeUnlink(lockFile);
+    }
+    try {
+      (0, import_node_fs.writeFileSync)(lockFile, ownPid, { flag: "wx", mode: 384 });
+      return owned;
+    } catch {
+      return { owned: false, release: () => {
+      } };
+    }
+  } finally {
+    safeUnlink(takeover);
   }
-  return { owned: false, release: () => {
-  } };
 }
 function safeUnlink(file) {
   try {
@@ -425,6 +444,7 @@ var RelayClient = class {
         let eventName = "message";
         let dataLines = [];
         const dispatch = async () => {
+          if (closed) return;
           if (dataLines.length === 0) {
             eventName = "message";
             return;
@@ -456,7 +476,7 @@ var RelayClient = class {
           backoffMs = 1e3;
           buffer += decoder.decode(value, { stream: true });
           let newlineIndex;
-          while ((newlineIndex = buffer.indexOf("\n")) !== -1) {
+          while (!closed && (newlineIndex = buffer.indexOf("\n")) !== -1) {
             const line = buffer.slice(0, newlineIndex).replace(/\r$/, "");
             buffer = buffer.slice(newlineIndex + 1);
             if (line === "") {
@@ -769,6 +789,7 @@ async function deliverMessages(cwd, sessionId, client, messages, log2 = () => {
       }
       let failed = false;
       const texts = [];
+      let running = { ...absorbed.state, mode };
       for (const whole of absorbed.messages) {
         try {
           await ack(current, whole);
@@ -778,7 +799,9 @@ async function deliverMessages(cwd, sessionId, client, messages, log2 = () => {
           break;
         }
         const partnerName = current.peers[whole.from_peer]?.name ?? "a room member";
-        const { resumeIds } = applyIncoming(current, whole, now);
+        const applied = applyIncoming(running, whole, now);
+        running = applied.state;
+        const resumeIds = applied.resumeIds;
         texts.push(formatPush(whole, { mode, partnerName, resumeIds }).content);
       }
       if (failed) {

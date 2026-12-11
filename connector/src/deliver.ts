@@ -119,6 +119,9 @@ export async function deliverMessages(
       }
       let failed = false;
       const texts: string[] = [];
+      // Carry the state through the batch, so each message's "all answers
+      // are here" notice sees the answers that came before it.
+      let running = { ...absorbed.state, mode };
       for (const whole of absorbed.messages) {
         try {
           await ack(current, whole);
@@ -128,7 +131,9 @@ export async function deliverMessages(
           break;
         }
         const partnerName = current.peers[whole.from_peer]?.name ?? 'a room member';
-        const { resumeIds } = applyIncoming(current, whole, now);
+        const applied = applyIncoming(running, whole, now);
+        running = applied.state;
+        const resumeIds = applied.resumeIds;
         texts.push(formatPush(whole, { mode, partnerName, resumeIds }).content);
       }
       if (failed) {
