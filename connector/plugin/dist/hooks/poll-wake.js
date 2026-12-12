@@ -598,6 +598,46 @@ Answer this with the reply tool (in_reply_to: "${msg.question_id}"), giving full
   }
   return { content, meta };
 }
+var MAX_FIGURES = 6;
+function connectedBanner(me, others, joined) {
+  const all = [sanitizeName(me), ...others.map((n) => sanitizeName(n))];
+  const shown = all.slice(0, MAX_FIGURES);
+  const extra = all.length - shown.length;
+  const width = Math.min(16, Math.max(9, ...shown.map((n) => n.length + 2)));
+  const cols = shown.length * width;
+  const blank = () => Array.from({ length: cols }, () => " ");
+  const head = blank();
+  const body = blank();
+  const legs = blank();
+  const name = blank();
+  const tag = blank();
+  const put = (row, center, text) => {
+    const start = Math.max(0, center - Math.floor(text.length / 2));
+    for (let i = 0; i < text.length && start + i < cols; i++) row[start + i] = text[i];
+  };
+  shown.forEach((n, i) => {
+    const c = i * width + Math.floor(width / 2);
+    head[c] = "O";
+    body[c - 1] = "/";
+    body[c] = "|";
+    body[c + 1] = "\\";
+    if (i < shown.length - 1) {
+      const next = (i + 1) * width + Math.floor(width / 2);
+      for (let x = c + 2; x <= next - 2; x++) body[x] = "_";
+    }
+    legs[c - 1] = "/";
+    legs[c + 1] = "\\";
+    put(name, c, n.length > width - 2 ? n.slice(0, width - 3) + "." : n);
+    if (i === 0) put(tag, c, "(you)");
+  });
+  const lines = [head, body, legs, name, tag].map((r) => ("  " + r.join("")).trimEnd());
+  const title = all.length === 2 ? `We are connected now! ${all[0]} and ${all[1]}.` : `We are connected now! ${all.length} of us in this room.`;
+  const out = ["", `  *** ${title} ***`, "", ...lines];
+  if (extra > 0) out.push(`  ...and ${extra} more`);
+  if (joined) out.unshift(`${sanitizeName(joined)} joined the room.`);
+  return out.join("\n");
+}
+var SHOW_BANNER_HINT = "Show the user the picture below exactly as it is, inside a code block, then one line saying who is connected.";
 
 // src/chunk.ts
 var MARKER_RE = /^\[hh-part ([A-Za-z0-9]{10,40}) (\d{1,4})\/(\d{1,4})\]\n/;
@@ -949,16 +989,33 @@ async function main() {
     let client = new RelayClient(state.relayUrl, state.peerToken);
     let token = state.peerToken;
     let relayUrl = state.relayUrl;
-    try {
-      const me = await client.me();
-      const fresh = loadState(cwd, sessionId) ?? state;
-      const peers = {};
-      for (const p of me.peers) {
-        peers[p.id] = { name: p.name, role: p.role };
+    const refreshRoster = async (c) => {
+      try {
+        const me = await c.me();
+        const fresh = loadState(cwd, sessionId) ?? state;
+        if (fresh.peerToken !== token) return null;
+        const peers = {};
+        for (const p of me.peers) {
+          peers[p.id] = { name: p.name, role: p.role };
+        }
+        const joined = me.peers.filter((p) => !(p.id in fresh.peers));
+        saveState(cwd, { ...fresh, peers, mode: me.peer?.mode ?? fresh.mode }, sessionId);
+        if (joined.length === 0) return null;
+        const names = me.peers.map((p) => p.name);
+        return `Handoff Hub: ${SHOW_BANNER_HINT}
+${connectedBanner(fresh.name ?? fresh.prefix, names, joined.map((p) => p.name).join(", "))}`;
+      } catch {
+        return null;
       }
-      saveState(cwd, { ...fresh, peers, mode: me.peer?.mode ?? fresh.mode }, sessionId);
-    } catch {
-    }
+    };
+    const showJoined = async (banner) => {
+      if (!banner || !hostAlive()) return false;
+      await writeAll(process.stderr, banner + "\n");
+      process.exitCode = 2;
+      log(sessionId, "wake: new room member");
+      return true;
+    };
+    if (await showJoined(await refreshRoster(client))) return;
     const deadline = started + timeoutSeconds * 1e3;
     const deliverDeadline = started + HARD_LIMIT_SECONDS * 1e3;
     let messages = [];
@@ -986,6 +1043,7 @@ async function main() {
         messages = await client.wait(now.lastSeenSeq, chunk);
         backoff = 2e3;
         if (messages.length === 0 && !loadState(cwd, sessionId)?.partials) {
+          if (await showJoined(await refreshRoster(client))) return;
           continue;
         }
         if (!hostAlive()) {

@@ -21272,6 +21272,46 @@ Answer this with the reply tool (in_reply_to: "${msg.question_id}"), giving full
   }
   return { content, meta };
 }
+var MAX_FIGURES = 6;
+function connectedBanner(me, others, joined) {
+  const all = [sanitizeName(me), ...others.map((n) => sanitizeName(n))];
+  const shown = all.slice(0, MAX_FIGURES);
+  const extra = all.length - shown.length;
+  const width = Math.min(16, Math.max(9, ...shown.map((n) => n.length + 2)));
+  const cols = shown.length * width;
+  const blank = () => Array.from({ length: cols }, () => " ");
+  const head = blank();
+  const body = blank();
+  const legs = blank();
+  const name = blank();
+  const tag = blank();
+  const put = (row, center, text) => {
+    const start = Math.max(0, center - Math.floor(text.length / 2));
+    for (let i = 0; i < text.length && start + i < cols; i++) row[start + i] = text[i];
+  };
+  shown.forEach((n, i) => {
+    const c = i * width + Math.floor(width / 2);
+    head[c] = "O";
+    body[c - 1] = "/";
+    body[c] = "|";
+    body[c + 1] = "\\";
+    if (i < shown.length - 1) {
+      const next = (i + 1) * width + Math.floor(width / 2);
+      for (let x = c + 2; x <= next - 2; x++) body[x] = "_";
+    }
+    legs[c - 1] = "/";
+    legs[c + 1] = "\\";
+    put(name, c, n.length > width - 2 ? n.slice(0, width - 3) + "." : n);
+    if (i === 0) put(tag, c, "(you)");
+  });
+  const lines = [head, body, legs, name, tag].map((r) => ("  " + r.join("")).trimEnd());
+  const title = all.length === 2 ? `We are connected now! ${all[0]} and ${all[1]}.` : `We are connected now! ${all.length} of us in this room.`;
+  const out = ["", `  *** ${title} ***`, "", ...lines];
+  if (extra > 0) out.push(`  ...and ${extra} more`);
+  if (joined) out.unshift(`${sanitizeName(joined)} joined the room.`);
+  return out.join("\n");
+}
+var SHOW_BANNER_HINT = "Show the user the picture below exactly as it is, inside a code block, then one line saying who is connected.";
 
 // src/incoming.ts
 var WAIT_TTL_MS = 24 * 60 * 60 * 1e3;
@@ -21664,7 +21704,8 @@ function buildTools(deps) {
       inputSchema: external_exports.object({ name: external_exports.string().optional(), role: Role.optional() }),
       handler: guard(false, async (existing, args) => {
         if (existing) return ALREADY_PAIRED;
-        const res = await deps.client().createPairing(args.name || randomName(), args.role ?? "member");
+        const myName = args.name || randomName();
+        const res = await deps.client().createPairing(myName, args.role ?? "member");
         const relayUrl = defaultRelayUrl();
         const url = viewerUrl(relayUrl, res.pairing_id, res.view_token);
         const state = {
@@ -21673,6 +21714,7 @@ function buildTools(deps) {
           peerToken: res.peer_token,
           pairingId: res.pairing_id,
           prefix: res.prefix,
+          name: myName,
           peers: {},
           viewUrl: url,
           mode: "manual",
@@ -21693,7 +21735,8 @@ Room page: ${url}`;
       inputSchema: external_exports.object({ code: external_exports.string(), name: external_exports.string().optional(), role: Role.optional() }),
       handler: guard(false, async (existing, args) => {
         if (existing) return ALREADY_PAIRED;
-        const res = await deps.client().joinPairing(args.code, args.name || randomName(), args.role ?? "member");
+        const myName = args.name || randomName();
+        const res = await deps.client().joinPairing(args.code, myName, args.role ?? "member");
         const relayUrl = defaultRelayUrl();
         const url = viewerUrl(relayUrl, res.pairing_id, res.view_token);
         const peers = {};
@@ -21706,6 +21749,7 @@ Room page: ${url}`;
           peerToken: res.peer_token,
           pairingId: res.pairing_id,
           prefix: res.prefix,
+          name: myName,
           peers,
           viewUrl: url,
           mode: "manual",
@@ -21716,8 +21760,12 @@ Room page: ${url}`;
         };
         deps.client().setToken(res.peer_token);
         deps.save(state, { fresh: true });
-        return `Joined room with ${res.peers.map((p) => sanitizeName(p.name)).join(", ")}.
-Room page: ${url}`;
+        const names = res.peers.map((p) => p.name);
+        return `Joined room with ${names.map((n) => sanitizeName(n)).join(", ")}.
+Room page: ${url}
+
+${SHOW_BANNER_HINT}
+${connectedBanner(myName, names)}`;
       })
     },
     {
@@ -22175,6 +22223,13 @@ function startChannel(deps) {
       return;
     }
     update((s) => ({ ...s, peers: { ...s.peers, [peer.id]: { name: peer.name, role: peer.role } } }));
+    if (!known) {
+      const st = deps.getState();
+      const names = Object.values(st.peers).map((p) => p.name);
+      void deps.push({ content: `${SHOW_BANNER_HINT}
+${connectedBanner(st.name ?? st.prefix, names, peer.name)}`, meta: {} }).catch(() => {
+      });
+    }
   };
   const onLeft = (peerId) => {
     if (!live()) return;

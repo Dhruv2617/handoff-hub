@@ -16,6 +16,7 @@ import path from 'node:path';
 import { loadState, saveState, acquireLock, homeDir, stateFile, resolveHookSessionId, hostWatcher } from '../../src/state.js';
 import { RelayClient, RelayError } from '../../src/relay-client.js';
 import { deliverMessages, fitForHook } from '../../src/deliver.js';
+import { connectedBanner, SHOW_BANNER_HINT } from '../../src/format.js';
 
 function readStdin(): Promise<string> {
   return new Promise((resolve) => {
@@ -125,19 +126,35 @@ async function main(): Promise<void> {
     let client = new RelayClient(state.relayUrl, state.peerToken);
     let token = state.peerToken;
     let relayUrl = state.relayUrl;
-    // Refresh the roster first (the fallback path has no event stream to keep
-    // it current); a failure just leaves the saved roster as it was.
-    try {
-      const me = await client.me();
-      const fresh = loadState(cwd, sessionId) ?? state;
-      const peers: typeof fresh.peers = {};
-      for (const p of me.peers) {
-        peers[p.id] = { name: p.name, role: p.role };
+    // Refresh the roster (the fallback path has no event stream to keep it
+    // current); a failure just leaves the saved roster as it was. Returns the
+    // "connected" picture when someone new joined since the last refresh.
+    const refreshRoster = async (c: RelayClient): Promise<string | null> => {
+      try {
+        const me = await c.me();
+        const fresh = loadState(cwd, sessionId) ?? state;
+        if (fresh.peerToken !== token) return null; // re-paired meanwhile
+        const peers: typeof fresh.peers = {};
+        for (const p of me.peers) {
+          peers[p.id] = { name: p.name, role: p.role };
+        }
+        const joined = me.peers.filter((p) => !(p.id in fresh.peers));
+        saveState(cwd, { ...fresh, peers, mode: me.peer?.mode ?? fresh.mode }, sessionId);
+        if (joined.length === 0) return null;
+        const names = me.peers.map((p) => p.name);
+        return `Handoff Hub: ${SHOW_BANNER_HINT}\n${connectedBanner(fresh.name ?? fresh.prefix, names, joined.map((p) => p.name).join(', '))}`;
+      } catch {
+        return null; // keep the saved roster
       }
-      saveState(cwd, { ...fresh, peers, mode: me.peer?.mode ?? fresh.mode }, sessionId);
-    } catch {
-      // keep the saved roster
-    }
+    };
+    const showJoined = async (banner: string | null): Promise<boolean> => {
+      if (!banner || !hostAlive()) return false;
+      await writeAll(process.stderr, banner + '\n');
+      process.exitCode = 2;
+      log(sessionId, 'wake: new room member');
+      return true;
+    };
+    if (await showJoined(await refreshRoster(client))) return;
     // Poll in short chunks until the window ends. One long request can be cut
     // by an HTTP client timeout or a dropped connection, and a failure used to
     // end the hook silently, leaving nothing listening until the next turn.
@@ -174,6 +191,8 @@ async function main(): Promise<void> {
         backoff = 2000;
         // Nothing new, and no half-arrived long message to flush: keep waiting.
         if (messages.length === 0 && !loadState(cwd, sessionId)?.partials) {
+          // Quiet chunk: did someone join? (Joins are not messages.)
+          if (await showJoined(await refreshRoster(client))) return;
           continue;
         }
         // Same handling as channel.ts, via the shared delivery module: mark

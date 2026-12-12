@@ -2,7 +2,7 @@ import { z, type ZodTypeAny } from 'zod';
 import { RelayClient, RelayError } from './relay-client.js';
 import { newUlid } from './ids.js';
 import { parsePart, partMarker, splitText } from './chunk.js';
-import { SHOW_WORK_HINT, UNTRUSTED_HEADER, UNTRUSTED_FOOTER, formatPush, sanitizeName, wrapUntrusted } from './format.js';
+import { SHOW_BANNER_HINT, SHOW_WORK_HINT, connectedBanner, UNTRUSTED_HEADER, UNTRUSTED_FOOTER, formatPush, sanitizeName, wrapUntrusted } from './format.js';
 import { absorbPart, acknowledge, applyIncoming, dropPartial, expiredGroups, flushExpired, registerWait } from './incoming.js';
 import { withDeliverMutex } from './deliver-mutex.js';
 import { Mode, Role, type Message, type SendInput } from './schema.js';
@@ -305,7 +305,8 @@ export function buildTools(deps: ToolDeps): Tool[] {
       inputSchema: z.object({ name: z.string().optional(), role: Role.optional() }),
       handler: guard(false, async (existing, args: { name?: string; role?: string }) => {
         if (existing) return ALREADY_PAIRED;
-        const res = await deps.client().createPairing(args.name || randomName(), args.role ?? 'member');
+        const myName = args.name || randomName();
+        const res = await deps.client().createPairing(myName, args.role ?? 'member');
         const relayUrl = defaultRelayUrl();
         const url = viewerUrl(relayUrl, res.pairing_id, res.view_token);
         const state: SessionState = {
@@ -314,6 +315,7 @@ export function buildTools(deps: ToolDeps): Tool[] {
           peerToken: res.peer_token,
           pairingId: res.pairing_id,
           prefix: res.prefix,
+          name: myName,
           peers: {},
           viewUrl: url,
           mode: 'manual',
@@ -333,7 +335,8 @@ export function buildTools(deps: ToolDeps): Tool[] {
       inputSchema: z.object({ code: z.string(), name: z.string().optional(), role: Role.optional() }),
       handler: guard(false, async (existing, args: { code: string; name?: string; role?: string }) => {
         if (existing) return ALREADY_PAIRED;
-        const res = await deps.client().joinPairing(args.code, args.name || randomName(), args.role ?? 'member');
+        const myName = args.name || randomName();
+        const res = await deps.client().joinPairing(args.code, myName, args.role ?? 'member');
         const relayUrl = defaultRelayUrl();
         const url = viewerUrl(relayUrl, res.pairing_id, res.view_token);
         const peers: SessionState['peers'] = {};
@@ -346,6 +349,7 @@ export function buildTools(deps: ToolDeps): Tool[] {
           peerToken: res.peer_token,
           pairingId: res.pairing_id,
           prefix: res.prefix,
+          name: myName,
           peers,
           viewUrl: url,
           mode: 'manual',
@@ -356,7 +360,8 @@ export function buildTools(deps: ToolDeps): Tool[] {
         };
         deps.client().setToken(res.peer_token);
         deps.save(state, { fresh: true });
-        return `Joined room with ${res.peers.map((p) => sanitizeName(p.name)).join(', ')}.\nRoom page: ${url}`;
+        const names = res.peers.map((p) => p.name);
+        return `Joined room with ${names.map((n) => sanitizeName(n)).join(', ')}.\nRoom page: ${url}\n\n${SHOW_BANNER_HINT}\n${connectedBanner(myName, names)}`;
       }),
     },
     {

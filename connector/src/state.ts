@@ -31,6 +31,8 @@ export type SessionState = {
   peerToken: string;
   pairingId: string;
   prefix: string;
+  // This session's own display name (older state files lack it).
+  name?: string;
   // Everyone else in the room, keyed by peer id. Roles are free-form.
   peers: Record<string, { name: string; role: string }>;
   // This session's own room page URL (carries its view token).

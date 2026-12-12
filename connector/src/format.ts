@@ -107,3 +107,54 @@ export function formatPush(msg: Message, ctx: PushContext): FormattedPush {
 
   return { content, meta };
 }
+
+/**
+ * A "we are connected" picture: one stick figure per room member, all holding
+ * hands, names underneath, with "(you)" under this session's own figure.
+ * Shown to the joiner by pair_join and to everyone already in the room when
+ * someone new joins. Names are sanitized; at most MAX_FIGURES are drawn.
+ */
+const MAX_FIGURES = 6;
+export function connectedBanner(me: string, others: string[], joined?: string): string {
+  const all = [sanitizeName(me), ...others.map((n) => sanitizeName(n))];
+  const shown = all.slice(0, MAX_FIGURES);
+  const extra = all.length - shown.length;
+  const width = Math.min(16, Math.max(9, ...shown.map((n) => n.length + 2)));
+  const cols = shown.length * width;
+  const blank = (): string[] => Array.from({ length: cols }, () => ' ');
+  const head = blank();
+  const body = blank();
+  const legs = blank();
+  const name = blank();
+  const tag = blank();
+  const put = (row: string[], center: number, text: string): void => {
+    const start = Math.max(0, center - Math.floor(text.length / 2));
+    for (let i = 0; i < text.length && start + i < cols; i++) row[start + i] = text[i] as string;
+  };
+  shown.forEach((n, i) => {
+    const c = i * width + Math.floor(width / 2);
+    head[c] = 'O';
+    body[c - 1] = '/';
+    body[c] = '|';
+    body[c + 1] = '\\';
+    if (i < shown.length - 1) {
+      const next = (i + 1) * width + Math.floor(width / 2);
+      for (let x = c + 2; x <= next - 2; x++) body[x] = '_';
+    }
+    legs[c - 1] = '/';
+    legs[c + 1] = '\\';
+    put(name, c, n.length > width - 2 ? n.slice(0, width - 3) + '.' : n);
+    if (i === 0) put(tag, c, '(you)');
+  });
+  const lines = [head, body, legs, name, tag].map((r) => ('  ' + r.join('')).trimEnd());
+  const title =
+    all.length === 2 ? `We are connected now! ${all[0]} and ${all[1]}.` : `We are connected now! ${all.length} of us in this room.`;
+  const out = ['', `  *** ${title} ***`, '', ...lines];
+  if (extra > 0) out.push(`  ...and ${extra} more`);
+  if (joined) out.unshift(`${sanitizeName(joined)} joined the room.`);
+  return out.join('\n');
+}
+
+/** Tells Claude to show the banner as is, so the user sees the picture. */
+export const SHOW_BANNER_HINT =
+  'Show the user the picture below exactly as it is, inside a code block, then one line saying who is connected.';

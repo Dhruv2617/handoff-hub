@@ -187,6 +187,20 @@ describe('startChannel', () => {
     expect(st.peers.peerB).toBeDefined();
   });
 
+  test('a new member pushes the connected picture once; a rename does not', async () => {
+    st.name = 'Aman';
+    onPairedCb({ id: 'peerC', name: 'Priya', role: 'design' });
+    await tick();
+    expect(pushed).toHaveLength(1);
+    expect(pushed[0]!.content).toContain('Priya joined the room.');
+    expect(pushed[0]!.content).toContain('We are connected now! 3 of us in this room.');
+    expect(pushed[0]!.content).toContain('Aman');
+    onPairedCb({ id: 'peerC', name: 'Priya', role: 'design' });
+    onPairedCb({ id: 'peerC', name: 'Priya R', role: 'design' });
+    await tick();
+    expect(pushed).toHaveLength(1);
+  });
+
   test('mode set on the room page (auto) wins over the local manual mode', async () => {
     st.mode = 'manual';
     fakeClient.me.mockResolvedValueOnce({ peer: { mode: 'auto' }, peers: [] });

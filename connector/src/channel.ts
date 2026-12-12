@@ -1,7 +1,7 @@
 import type { RelayClient } from './relay-client.js';
 import type { Message } from './schema.js';
 import type { SessionState } from './state.js';
-import { formatPush, type FormattedPush } from './format.js';
+import { connectedBanner, formatPush, SHOW_BANNER_HINT, type FormattedPush } from './format.js';
 import { absorbPart, acknowledge, applyIncoming, dropPartial, expiredGroups } from './incoming.js';
 import { withDeliverMutex } from './deliver-mutex.js';
 
@@ -190,6 +190,14 @@ export function startChannel(deps: ChannelDeps): { stop(): void } {
       return;
     }
     update((s) => ({ ...s, peers: { ...s.peers, [peer.id]: { name: peer.name, role: peer.role } } }));
+    // A new member (not a rename or role change): show the "connected" picture.
+    if (!known) {
+      const st = deps.getState();
+      const names = Object.values(st.peers).map((p) => p.name);
+      void deps
+        .push({ content: `${SHOW_BANNER_HINT}\n${connectedBanner(st.name ?? st.prefix, names, peer.name)}`, meta: {} })
+        .catch(() => {});
+    }
   };
   const onLeft = (peerId: string): void => {
     if (!live()) return;

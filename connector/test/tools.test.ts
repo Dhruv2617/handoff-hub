@@ -251,7 +251,10 @@ describe('buildTools', () => {
       ],
     });
     const result = await call('pair_join', { code: 'ABCD-EFGH', name: 'Priya' });
-    expect(result).toMatch(/^Joined room with Dhruv, Manish\.\nRoom page: \S+\/room\/p1\?as=vt3$/);
+    expect(result).toMatch(/^Joined room with Dhruv, Manish\.\nRoom page: \S+\/room\/p1\?as=vt3\n/);
+    expect(result).toContain('We are connected now! 3 of us in this room.');
+    expect(result).toContain('(you)');
+    expect(currentState!.name).toBe('Priya');
     expect(Object.keys(currentState!.peers).sort()).toEqual(['peerA', 'peerB']);
     expect(currentState!.lastSeenSeq).toBe(7);
   });
