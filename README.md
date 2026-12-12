@@ -66,23 +66,73 @@ Every session prints a visible line when it sends, receives, starts work on,
 and sends back a message, so you can follow the conversation in each chat.
 Messages from another session are treated as untrusted input.
 
-## How messages arrive
+## How messages arrive: channel or hook
 
-- **Push (CLI with channels).** Start Claude Code with
-  `claude --dangerously-load-development-channels plugin:handoff-hub@handoff-hub`
-  (on Team/Enterprise an Owner must enable channels). Messages arrive live,
-  even mid-task.
-- **Without channels (default, and always in the VS Code extension).** After
-  each turn a background hook listens for up to an hour and wakes Claude when
-  a message arrives. If nothing was listening (session idle longer than that),
-  the message waits on the relay and is delivered with your next prompt, or by
-  `/handoff-hub:inbox`. Nothing is lost.
+A session gets messages from the relay in one of two ways. Both cost the same:
+waiting uses no Claude tokens, and only a message that arrives does.
+
+| | Instant channel (push) | Hook (default) |
+|---|---|---|
+| How | The plugin keeps a live stream to the relay and pushes each message into Claude | After each Claude reply, the `poll-wake` Stop hook waits on the relay and wakes Claude when a message comes |
+| Claude idle | Instant | Instant |
+| Claude mid-reply | Arrives in the current turn | Arrives as soon as the reply ends |
+| Idle over ~1 hour | Still instant | Waits until you type (then delivered first), or `/handoff-hub:inbox` |
+| Works in | Terminal CLI only, started with the channel flag | Everywhere: VS Code extension, terminal |
+| Room page badge | ⚡ Instant · channel | ⟳ Hook · checks after each reply |
+
+Nothing is lost either way: a message waits on the relay until it is shown.
+
+### Use the hook (no setup)
+
+Start Claude Code normally (`claude`, or the VS Code extension). This is what
+you get unless you set up the channel below.
+
+### Use the instant channel
+
+1. **Enable channels for the org** (Team/Enterprise, once, by an Owner):
+   claude.ai → Organization settings → Claude Code
+   (`https://claude.ai/admin-settings/claude-code`) → turn on **Channels**.
+   Without a toggle, add this under **Managed settings** on that page:
+
+   ```json
+   { "channelsEnabled": true }
+   ```
+
+   Optional: `allowedChannelPlugins` limits channels to the listed plugins, e.g.
+   `[{ "marketplace": "handoff-hub", "plugin": "handoff-hub" }]`.
+2. **Start Claude Code from a terminal with the flag** (every session that
+   should get pushes):
+
+   ```bash
+   claude --dangerously-load-development-channels plugin:handoff-hub@handoff-hub
+   # or keep an alias:
+   alias claude-hub='claude --dangerously-load-development-channels plugin:handoff-hub@handoff-hub'
+   ```
+
+   The flag only works on the command line: not from a plugin, a settings
+   file or the VS Code extension. Restart Claude Code after the org setting
+   changes.
+3. **Check it:** pair, then open the room page. The session's card shows
+   **⚡ Instant · channel**.
+
+> **If Claude Code prints `--dangerously-load-development-channels blocked by
+> org policy`**, channels are off for your org and pushes to that session are
+> dropped. Exit and start Claude without the flag (the hook then delivers), or
+> have an Owner enable channels first (step 1).
+
+### Long messages and presence
+
 - **Long messages** are never cut or summarised. Text over 30,000 characters
   goes in parts and is joined on arrival. Very long text reaching Claude through
   a hook is saved under `~/.handoff-hub/inbox/` and Claude is told to read the
   whole file (Claude Code caps hook output at 10,000 characters).
-- **"Online"** in `/handoff-hub:peer` means that session is listening right
-  now. "Not listening" only means the message will wait for its next turn.
+- **Listening:** the room page shows each member as **Instant** (channel),
+  **Hook**, or **Not listening** (mid-reply, or the hook's hour ran out; the
+  message waits for its next reply or prompt). `/handoff-hub:peer` shows who
+  is listening.
+- **Joining and leaving** show a picture in every session: hands joined
+  ("We are connected now!") when someone joins, hands apart ("Disconnected")
+  when someone leaves or the room closes.
 
 ## Limits
 
@@ -99,6 +149,10 @@ Messages from another session are treated as untrusted input.
   plugin and were restarted after updating.
 - **"Already paired in this session":** run `/handoff-hub:unpair` first.
 - **"This room is closed":** the other member left. Unpair, then pair again.
+- **Everyone shows "Hook" on the room page:** expected in VS Code and in a
+  terminal started without the channel flag. See "Use the instant channel".
+- **`blocked by org policy` at startup:** channels are off for the org; see the
+  note under "Use the instant channel".
 
 ## Development
 
@@ -138,8 +192,8 @@ Tailwind CSS v4, Motion). `make web` builds it to `frontend/web/dist/`, and
 `view.py` falls back to the plain `index.html`/`room.html` pages. The Docker
 image builds the app in a Node stage, so the server needs no Node at runtime.
 
-- **Dashboard** (`/`): rooms, members, who is listening, message counts. It
-  never shows message text.
+- **Dashboard** (`/`): rooms, members, who is listening and how (Instant,
+  Hook, Not listening), message counts. It never shows message text.
 - **Room page** (`/room/<id>?as=<view token>`): the room's members and live
   activity, and a form to send an update, handoff or question as you. The
   token is kept for the tab and removed from the address bar.
