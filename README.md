@@ -29,17 +29,13 @@ before launching Claude Code.
 ## Update
 
 ```bash
-claude plugin marketplace update handoff-hub && claude plugin update handoff-hub@handoff-hub
-```
-
-Then **restart every open Claude Code session** (VS Code: reload the window).
-A running session keeps the old code; unpairing and pairing again does not
-reload it. If `update` leaves the old version installed, uninstall and install
-instead:
-
-```bash
 claude plugin marketplace update handoff-hub && claude plugin uninstall handoff-hub@handoff-hub && claude plugin install handoff-hub@handoff-hub
 ```
+
+Uninstalling first guarantees the newest version is installed (a plain
+`update` can leave the old one). Then **restart every open Claude Code
+session** (VS Code: reload the window). A running session keeps the old code;
+unpairing and pairing again does not reload it.
 
 ## Use
 

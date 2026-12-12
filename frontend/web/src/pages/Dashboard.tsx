@@ -2,6 +2,7 @@ import { AnimatePresence, motion } from 'motion/react';
 import { Activity, ChevronDown, Clock, DoorOpen, Loader2, MessageSquare, Radio, Search, Trash2, Users, UserX } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { Avatar, Brand, Card, Empty, ListenBadge, LiveDot, Pill } from '../components/ui';
+import { useConfirm } from '../components/Confirm';
 import { api, errorText } from '../lib/api';
 import { ago, fullTime, isOnline, listeningOf, shortId } from '../lib/format';
 import type { GlobalState, Pairing, Peer } from '../lib/types';
@@ -191,6 +192,7 @@ function Stat({ icon, label, value, hint, accent }: { icon: ReactNode; label: st
 const STATUS_TONE = { active: 'green', pending: 'amber', closed: 'zinc' } as const;
 
 function RoomRow({ room, peers, index, onChanged }: { room: Pairing; peers: Peer[]; index: number; onChanged: () => void }) {
+  const ask = useConfirm();
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState('');
   const [err, setErr] = useState('');
@@ -290,7 +292,15 @@ function RoomRow({ room, peers, index, onChanged }: { room: Pairing; peers: Peer
                         <button
                           title="Remove this member from the room"
                           disabled={!!busy}
-                          onClick={() => confirm(`Remove ${p.name} from this room?`) && run(p.id, () => api.removePeer(p.id))}
+                          onClick={async () => {
+                            const ok = await ask({
+                              title: `Remove ${p.name}?`,
+                              message: 'They are disconnected from this room right away.',
+                              confirmLabel: 'Remove',
+                              tone: 'danger',
+                            });
+                            if (ok) run(p.id, () => api.removePeer(p.id));
+                          }}
                           className="rounded-lg p-2 text-zinc-500 transition-colors hover:bg-rose-500/10 hover:text-rose-300 disabled:opacity-40"
                         >
                           {busy === p.id ? <Loader2 className="size-4 animate-spin" /> : <UserX className="size-4" />}
@@ -307,10 +317,15 @@ function RoomRow({ room, peers, index, onChanged }: { room: Pairing; peers: Peer
                 {err && <span className="text-xs text-rose-300">{err}</span>}
                 <button
                   disabled={!!busy}
-                  onClick={() =>
-                    confirm('Delete this room? Its members are disconnected and its history is removed.') &&
-                    run('room', () => api.deleteRoom(room.id))
-                  }
+                  onClick={async () => {
+                    const ok = await ask({
+                      title: 'Delete this room?',
+                      message: "Everyone in it is disconnected and its messages are erased. This can't be undone.",
+                      confirmLabel: 'Delete room',
+                      tone: 'danger',
+                    });
+                    if (ok) run('room', () => api.deleteRoom(room.id));
+                  }}
                   className="ml-auto inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium text-rose-300 ring-1 ring-rose-400/25 transition-colors ring-inset hover:bg-rose-500/10 disabled:opacity-40"
                 >
                   {busy === 'room' ? <Loader2 className="size-3.5 animate-spin" /> : <Trash2 className="size-3.5" />}

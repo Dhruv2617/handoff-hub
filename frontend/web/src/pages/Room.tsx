@@ -10,6 +10,7 @@ import { errorText } from '../lib/api';
 import { TYPE_STYLE } from '../lib/format';
 import { joinParts } from '../lib/parts';
 import type { MessageType, StreamMessageEvent } from '../lib/types';
+import { useConfirm } from '../components/Confirm';
 
 const CONN_LABEL: Record<Conn, { tone: 'green' | 'amber' | 'rose' | 'zinc'; text: string }> = {
   connecting: { tone: 'amber', text: 'Connecting' },
@@ -23,6 +24,7 @@ const CONN_LABEL: Record<Conn, { tone: 'green' | 'amber' | 'rose' | 'zinc'; text
 type Filter = 'all' | 'mine' | MessageType;
 
 export default function Room({ roomId }: { roomId: string }) {
+  const ask = useConfirm();
   const [token] = useState(() => takeViewToken(roomId));
   const members = useRef<MembersHandle>(null);
   const onEvent = useCallback((e: StreamMessageEvent) => members.current?.fly(e), []);
@@ -78,7 +80,14 @@ export default function Room({ roomId }: { roomId: string }) {
               disabled={modeBusy || locked}
               onChange={async (m) => {
                 if (m === me.mode) return;
-                if (m === 'auto' && !confirm(`Switch ${me.name} to auto? Handoffs will be acted on without asking you first.`))
+                if (
+                  m === 'auto' &&
+                  !(await ask({
+                    title: 'Switch to auto?',
+                    message: `${me.name} will act on handoffs without asking you first.`,
+                    confirmLabel: 'Switch to auto',
+                  }))
+                )
                   return;
                 setModeBusy(true);
                 setModeErr('');
