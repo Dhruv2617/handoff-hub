@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, ApiError } from '../lib/api';
-import type { Me, Peer, RoomState, RosterEvent, StreamMessageEvent } from '../lib/types';
+import { listeningOf } from '../lib/format';
+import type { Listening, Me, Peer, RoomState, RosterEvent, StreamMessageEvent } from '../lib/types';
 
 export type Conn = 'connecting' | 'live' | 'reconnecting' | 'closed' | 'revoked' | 'no-token';
 
@@ -20,7 +21,8 @@ export function takeViewToken(roomId: string): string {
 export function useRoom(roomId: string, token: string, onMessageEvent: (e: StreamMessageEvent) => void) {
   const [me, setMe] = useState<Me | null>(null);
   const [state, setState] = useState<RoomState | null>(null);
-  const [online, setOnline] = useState<Set<string>>(new Set());
+  // peer id -> how it is listening; members not listed are not listening.
+  const [listening, setListening] = useState<Record<string, Listening>>({});
   const [conn, setConn] = useState<Conn>(token ? 'connecting' : 'no-token');
   const connRef = useRef(conn);
   connRef.current = conn;
@@ -34,7 +36,14 @@ export function useRoom(roomId: string, token: string, onMessageEvent: (e: Strea
       setState(s);
       // Presence from the db (stamped every 20 s for listening members) is the
       // fallback; the stream's roster is fresher while it is connected.
-      if (connRef.current !== 'live') setOnline(new Set(s.peers.filter((p) => p.online).map((p) => p.id)));
+      if (connRef.current !== 'live') {
+        const next: Record<string, Listening> = {};
+        for (const p of s.peers) {
+          const via = listeningOf(p);
+          if (via) next[p.id] = via;
+        }
+        setListening(next);
+      }
     } catch (e) {
       if (e instanceof ApiError && e.status === 403) setConn('revoked');
     }
@@ -92,7 +101,10 @@ export function useRoom(roomId: string, token: string, onMessageEvent: (e: Strea
       es.addEventListener('roster', (e) => {
         try {
           const r = JSON.parse((e as MessageEvent).data) as RosterEvent;
-          setOnline(new Set(r.online));
+          // Older relays send only the online list: count those as the hook.
+          const next: Record<string, Listening> = {};
+          for (const id of r.online) next[id] = r.listening?.[id] ?? 'hook';
+          setListening(next);
           setState((s) => {
             if (!s) return s;
             const known = new Map(s.peers.map((p) => [p.id, p]));
@@ -142,5 +154,5 @@ export function useRoom(roomId: string, token: string, onMessageEvent: (e: Strea
     [roomId, token, refresh],
   );
 
-  return { me, state, online, conn, refresh, setMode };
+  return { me, state, listening, conn, refresh, setMode };
 }

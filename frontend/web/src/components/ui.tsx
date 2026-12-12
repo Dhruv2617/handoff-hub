@@ -1,5 +1,7 @@
 import type { ReactNode } from 'react';
-import { gradientFor, initials, typeStyle } from '../lib/format';
+import { CircleOff, RefreshCw, Zap } from 'lucide-react';
+import { LISTEN_INFO, gradientFor, initials, typeStyle } from '../lib/format';
+import type { Listening } from '../lib/types';
 
 export function Logo({ size = 28 }: { size?: number }) {
   return (
@@ -143,5 +145,26 @@ export function Empty({ icon, title, children }: { icon: ReactNode; title: strin
       <div className="font-medium text-zinc-200">{title}</div>
       {children && <div className="max-w-sm text-sm text-zinc-500">{children}</div>}
     </div>
+  );
+}
+
+/** Small badge: how a member is listening (channel, hook, or not at all). */
+export function ListenBadge({ via, compact }: { via: Listening | null; compact?: boolean }) {
+  const info = LISTEN_INFO[via ?? 'none'];
+  const tone =
+    via === 'channel'
+      ? 'text-emerald-300 bg-emerald-500/10 ring-emerald-400/25'
+      : via === 'hook'
+        ? 'text-amber-300 bg-amber-500/10 ring-amber-400/25'
+        : 'text-zinc-400 bg-white/5 ring-white/10';
+  const icon = via === 'channel' ? <Zap className="size-3" /> : via === 'hook' ? <RefreshCw className="size-3" /> : <CircleOff className="size-3" />;
+  return (
+    <span
+      title={info.tip}
+      className={`inline-flex items-center gap-1 rounded-md px-1.5 py-px text-[11px] font-medium ring-1 ring-inset ${tone}`}
+    >
+      {icon}
+      {compact ? (via === 'channel' ? 'Instant' : via === 'hook' ? 'Hook' : 'Not listening') : info.label}
+    </span>
   );
 }

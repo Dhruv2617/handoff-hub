@@ -1,8 +1,8 @@
 import { AnimatePresence, motion } from 'motion/react';
 import { useCallback, useImperativeHandle, useRef, useState, type Ref } from 'react';
-import { typeStyle } from '../lib/format';
-import type { Peer, StreamMessageEvent } from '../lib/types';
-import { Avatar } from './ui';
+import { LISTEN_INFO, typeStyle } from '../lib/format';
+import type { Listening, Peer, StreamMessageEvent } from '../lib/types';
+import { Avatar, ListenBadge } from './ui';
 
 export type MembersHandle = { fly: (e: StreamMessageEvent) => void };
 
@@ -14,12 +14,12 @@ let flightSeq = 0;
  * the sender's card to each recipient's card. */
 export function Members({
   peers,
-  online,
+  listening,
   meId,
   ref,
 }: {
   peers: Peer[];
-  online: Set<string>;
+  listening: Record<string, Listening>;
   meId?: string;
   ref?: Ref<MembersHandle>;
 }) {
@@ -65,7 +65,8 @@ export function Members({
       <ul className="grid gap-2.5">
         <AnimatePresence initial={false}>
           {peers.map((p) => {
-            const on = online.has(p.id);
+            const via = listening[p.id] ?? null;
+            const on = via !== null;
             const me = p.id === meId;
             return (
               <motion.li
@@ -78,7 +79,7 @@ export function Members({
                   if (el) cards.current.set(p.id, el);
                   else cards.current.delete(p.id);
                 }}
-                className={`relative flex items-center gap-3 rounded-xl border px-3 py-2.5 transition-colors ${
+                className={`relative flex min-w-0 items-center gap-3 rounded-xl border px-3 py-2.5 transition-colors ${
                   me ? 'border-violet-400/25 bg-violet-500/[0.06]' : 'border-white/[0.06] bg-white/[0.02]'
                 }`}
               >
@@ -103,10 +104,10 @@ export function Members({
                       </span>
                     )}
                   </div>
-                  <div className="truncate text-xs text-zinc-500">
-                    {p.role || 'member'}
-                    <span className="mx-1.5 text-zinc-700">·</span>
-                    <span className={on ? 'text-emerald-400/90' : ''}>{on ? 'listening' : 'away'}</span>
+                  <div className="truncate text-xs text-zinc-500">{p.role || 'member'}</div>
+                  <div className="mt-1 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
+                    <ListenBadge via={via} />
+                    <span className="text-[11px] leading-snug text-zinc-500">{LISTEN_INFO[via ?? 'none'].hint}</span>
                   </div>
                 </div>
                 <span

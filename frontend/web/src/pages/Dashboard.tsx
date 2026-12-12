@@ -1,9 +1,9 @@
 import { AnimatePresence, motion } from 'motion/react';
 import { Activity, ChevronDown, Clock, DoorOpen, Loader2, MessageSquare, Radio, Search, Trash2, Users, UserX } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
-import { Avatar, Brand, Card, Empty, LiveDot, Pill } from '../components/ui';
+import { Avatar, Brand, Card, Empty, ListenBadge, LiveDot, Pill } from '../components/ui';
 import { api, errorText } from '../lib/api';
-import { ago, fullTime, isOnline, shortId } from '../lib/format';
+import { ago, fullTime, isOnline, listeningOf, shortId } from '../lib/format';
 import type { GlobalState, Pairing, Peer } from '../lib/types';
 
 type Status = 'all' | Pairing['status'];
@@ -272,14 +272,19 @@ function RoomRow({ room, peers, index, onChanged }: { room: Pairing; peers: Peer
               ) : (
                 <ul className="grid gap-2 sm:grid-cols-2">
                   {peers.map((p) => {
-                    const on = isOnline(p);
+                    const via = listeningOf(p);
+                    const on = via !== null;
                     return (
                       <li key={p.id} className="flex items-center gap-3 rounded-xl bg-white/[0.02] px-3 py-2.5 ring-1 ring-white/[0.05] ring-inset">
                         <Avatar id={p.id} name={p.name} size={36} online={on} />
                         <div className="min-w-0 flex-1">
                           <div className="truncate text-sm font-medium text-zinc-100">{p.name}</div>
                           <div className="truncate text-xs text-zinc-500">
-                            {p.role || 'member'} · {p.mode} · {on ? <span className="text-emerald-400">listening</span> : `seen ${ago(p.last_seen)}`}
+                            {p.role || 'member'} · {p.mode}
+                            {!on && ` · seen ${ago(p.last_seen)}`}
+                          </div>
+                          <div className="mt-1">
+                            <ListenBadge via={via} compact />
                           </div>
                         </div>
                         <button

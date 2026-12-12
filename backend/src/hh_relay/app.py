@@ -22,6 +22,7 @@ from hh_relay.stream import (
     close_wait,
     event_for,
     is_online,
+    listening_via,
     notify,
     notify_all,
     notify_joined,
@@ -179,13 +180,14 @@ def create_app(
     # Presence for the viewer: the room page learns who is listening from
     # roster events, the dashboard from peers.last_seen. Neither changes on
     # its own when a member starts or stops listening, so refresh both here.
-    last_online: set[str] = set()
+    last_online: dict[str, str] = {}
 
     def refresh_presence() -> None:
         nonlocal last_online
-        now_online = online_peer_ids()
+        now_online = {pid: listening_via(pid) or "hook" for pid in online_peer_ids()}
         store.touch_last_seen(now_online)
-        changed = now_online ^ last_online
+        # Started or stopped listening, or switched between channel and hook.
+        changed = {pid for pid in now_online.keys() | last_online.keys() if now_online.get(pid) != last_online.get(pid)}
         last_online = now_online
         rooms = {store.pairing_id_of_peer(pid) for pid in changed}
         for pairing_id in rooms:
@@ -233,6 +235,8 @@ def create_app(
                 {
                     "peers": [_peer_public(p) for p in peers],
                     "online": [p["id"] for p in peers if is_online(p["id"])],
+                    # peer id -> 'channel' | 'hook', for members listening now.
+                    "listening": {p["id"]: via for p in peers if (via := listening_via(p["id"]))},
                 }
             ),
         }
@@ -489,6 +493,11 @@ def create_app(
         loop = asyncio.get_event_loop()
         deadline = loop.time() + timeout
         peer_id = peer["id"]
+        pairing_id = peer["pairing_id"]
+        # Room size when the wait began. A join or leave is not a message, but
+        # the waiter must hear of it at once (the connector re-reads the roster
+        # whenever a wait comes back empty), so a change ends the wait early.
+        start_members = store.member_count(pairing_id)
         open_wait(peer_id)
         try:
             while True:
@@ -502,6 +511,8 @@ def create_app(
                 # now, instead of holding a dead token's wait open until timeout.
                 if store.pairing_status_for_peer(peer_id) in (None, "closed"):
                     raise HTTPException(status_code=401, detail={"error": "unauthorized"})
+                if store.member_count(pairing_id) != start_members:
+                    return []
                 remaining = deadline - loop.time()
                 if remaining <= 0:
                     return []

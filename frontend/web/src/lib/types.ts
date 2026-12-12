@@ -3,6 +3,10 @@
 
 export type MessageType = 'handoff' | 'question' | 'reply' | 'update' | 'done' | 'rejected';
 
+/** How a listening member gets messages: the MCP push channel, or the
+ * Stop-hook long-poll (VS Code and other hosts without the channel). */
+export type Listening = 'channel' | 'hook';
+
 export type Peer = {
   id: string;
   pairing_id: string;
@@ -14,6 +18,8 @@ export type Peer = {
   delivery: string;
   /** Room state only: the relay stamped this member as listening recently. */
   online?: boolean;
+  /** Room state only: how it is listening, or null when it is not. */
+  listening?: Listening | null;
 };
 
 export type Message = {
@@ -55,5 +61,7 @@ export type Me = { peer_id: string; name: string; mode: 'auto' | 'manual' };
 export type RosterEvent = {
   peers: { id: string; name: string; role: string; prefix: string; mode?: string }[];
   online: string[];
+  /** peer id -> how it listens (newer relays only). */
+  listening?: Record<string, Listening>;
 };
 export type StreamMessageEvent = Pick<Message, 'msg_id' | 'from_peer' | 'to_peer' | 'type' | 'seq'>;

@@ -340,7 +340,8 @@ describe('poll-wake.ts', () => {
       // Still paired locally, so the room was closed from the other side:
       // tell Claude once, then stay quiet on later turns.
       expect(result.status).toBe(2);
-      expect(result.stderr).toContain('this room is closed');
+      expect(result.stderr).toContain('This room is closed');
+      expect(result.stderr).toContain('Disconnected');
       expect(Date.now() - started).toBeLessThan(15000);
       expect(calls).toBeLessThanOrEqual(2); // roster refresh + one wait
       expect(readFileSync(path.join(HOME_DIR, 'poll-wake.log'), 'utf8')).toContain('stop: relay rejected the pairing (401)');

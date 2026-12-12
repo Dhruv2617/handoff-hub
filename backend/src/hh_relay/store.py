@@ -149,6 +149,11 @@ class Store:
             "SELECT * FROM peers WHERE pairing_id = ? ORDER BY rowid", (pairing_id,)
         ).fetchall()
 
+    def member_count(self, pairing_id: str) -> int:
+        return self.db.execute(
+            "SELECT COUNT(*) FROM peers WHERE pairing_id = ?", (pairing_id,)
+        ).fetchone()[0]
+
     def others_of(self, peer_id: str) -> list[sqlite3.Row]:
         """Every other member of peer_id's room, but only while the room is
         'active' (a 'pending' or 'closed' room has no live counterparts)."""
@@ -314,15 +319,23 @@ class Store:
                 self.db.execute("UPDATE pairings SET status = 'closed' WHERE id = ?", (pairing_id,))
         return released
 
-    def touch_last_seen(self, peer_ids: set[str]) -> None:
-        """Record that these peers are listening now (read by the viewer)."""
-        if not peer_ids:
+    def touch_last_seen(self, peers: "set[str] | dict[str, str]") -> None:
+        """Record that these peers are listening now (read by the viewer).
+        A dict maps each peer to how it listens ('channel' or 'hook'), kept in
+        the delivery column; a plain set only refreshes last_seen."""
+        if not peers:
             return
         now = self.now()
         with self.db:
-            self.db.executemany(
-                "UPDATE peers SET last_seen = ? WHERE id = ?", [(now, pid) for pid in peer_ids]
-            )
+            if isinstance(peers, dict):
+                self.db.executemany(
+                    "UPDATE peers SET last_seen = ?, delivery = ? WHERE id = ?",
+                    [(now, via, pid) for pid, via in peers.items()],
+                )
+            else:
+                self.db.executemany(
+                    "UPDATE peers SET last_seen = ? WHERE id = ?", [(now, pid) for pid in peers]
+                )
 
     def pairing_id_of_peer(self, peer_id: str) -> str | None:
         row = self.db.execute("SELECT pairing_id FROM peers WHERE id = ?", (peer_id,)).fetchone()

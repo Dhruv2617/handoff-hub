@@ -187,6 +187,15 @@ describe('startChannel', () => {
     expect(st.peers.peerB).toBeDefined();
   });
 
+  test('a member leaving an open room pushes the disconnected picture once', async () => {
+    onLeftCb('peerB');
+    onLeftCb('peerB');
+    await tick();
+    expect(pushed).toHaveLength(1);
+    expect(pushed[0]!.content).toContain('Disconnected from Manish. The room is still open.');
+    expect(st.peers.peerB).toBeUndefined();
+  });
+
   test('a new member pushes the connected picture once; a rename does not', async () => {
     st.name = 'Aman';
     onPairedCb({ id: 'peerC', name: 'Priya', role: 'design' });
@@ -251,7 +260,8 @@ describe('startChannel', () => {
   test('unpaired pushes a disconnect notice', async () => {
     onUnpairedCb();
     await tick();
-    expect(pushed.at(-1)!.content).toBe('Your partner disconnected (unpaired).');
+    expect(pushed.at(-1)!.content).toContain('Disconnected from Manish. The room is closed.');
+    expect(pushed.at(-1)!.content).toContain('//');
   });
 
   test('a burst of synchronous onMessage calls (single chunk, no inter-message await) is fully serialized', async () => {

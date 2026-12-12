@@ -21275,6 +21275,15 @@ Answer this with the reply tool (in_reply_to: "${msg.question_id}"), giving full
 var MAX_FIGURES = 6;
 function connectedBanner(me, others, joined) {
   const all = [sanitizeName(me), ...others.map((n) => sanitizeName(n))];
+  const out = ["", `  *** ${all.length === 2 ? `We are connected now! ${all[0]} and ${all[1]}.` : `We are connected now! ${all.length} of us in this room.`} ***`, "", ...figures(all, false)];
+  if (joined) out.unshift(`${sanitizeName(joined)} joined the room.`);
+  return out.join("\n");
+}
+function disconnectedBanner(me, gone, title) {
+  const all = [sanitizeName(me), ...gone.map((n) => sanitizeName(n))];
+  return ["", `  *** ${title} ***`, "", ...figures(all, true)].join("\n");
+}
+function figures(all, broken) {
   const shown = all.slice(0, MAX_FIGURES);
   const extra = all.length - shown.length;
   const width = Math.min(16, Math.max(9, ...shown.map((n) => n.length + 2)));
@@ -21298,6 +21307,12 @@ function connectedBanner(me, others, joined) {
     if (i < shown.length - 1) {
       const next = (i + 1) * width + Math.floor(width / 2);
       for (let x = c + 2; x <= next - 2; x++) body[x] = "_";
+      if (broken) {
+        const mid = Math.floor((c + next) / 2);
+        for (let x = mid - 2; x <= mid + 2; x++) body[x] = " ";
+        body[mid] = "/";
+        body[mid + 1] = "/";
+      }
     }
     legs[c - 1] = "/";
     legs[c + 1] = "\\";
@@ -21305,11 +21320,12 @@ function connectedBanner(me, others, joined) {
     if (i === 0) put(tag, c, "(you)");
   });
   const lines = [head, body, legs, name, tag].map((r) => ("  " + r.join("")).trimEnd());
-  const title = all.length === 2 ? `We are connected now! ${all[0]} and ${all[1]}.` : `We are connected now! ${all.length} of us in this room.`;
-  const out = ["", `  *** ${title} ***`, "", ...lines];
-  if (extra > 0) out.push(`  ...and ${extra} more`);
-  if (joined) out.unshift(`${sanitizeName(joined)} joined the room.`);
-  return out.join("\n");
+  if (extra > 0) lines.push(`  ...and ${extra} more`);
+  return lines;
+}
+function nameList(names) {
+  const n = names.map((x) => sanitizeName(x));
+  return n.length <= 1 ? n[0] ?? "a room member" : `${n.slice(0, -1).join(", ")} and ${n[n.length - 1]}`;
 }
 var SHOW_BANNER_HINT = "Show the user the picture below exactly as it is, inside a code block, then one line saying who is connected.";
 
@@ -22085,7 +22101,9 @@ Question sent to ${who}.` + sayWhatYouSent(who, `what you asked ${who}.`);
       name: "unpair",
       description: "Unpair and clear local session state.",
       inputSchema: external_exports.object({}),
-      handler: guard(true, async () => {
+      handler: guard(true, async (s) => {
+        const before = s;
+        const others = Object.values(before.peers).map((p) => p.name);
         deps.beforeUnpair?.();
         try {
           await deps.client().unpair();
@@ -22104,7 +22122,11 @@ Question sent to ${who}.` + sayWhatYouSent(who, `what you asked ${who}.`);
           } catch {
           }
         }
-        return "Unpaired.";
+        const title = others.length > 0 ? `Disconnected. You and ${nameList(others)} are no longer connected.` : "Disconnected. You left the room.";
+        return `Unpaired.
+
+${SHOW_BANNER_HINT}
+${disconnectedBanner(before.name ?? before.prefix, others, title)}`;
       })
     }
   ];
@@ -22211,8 +22233,13 @@ function startChannel(deps) {
     if (!live()) return;
     queue = queue.then(() => {
       if (!live()) return;
+      const st = deps.getState();
+      const gone = Object.values(st.peers).map((p) => p.name);
+      const me = st.name ?? st.prefix;
       deps.onUnpaired?.();
-      void deps.push({ content: "Your partner disconnected (unpaired).", meta: {} }).catch(() => {
+      const title = gone.length > 0 ? `Disconnected from ${nameList(gone)}. The room is closed.` : "Disconnected. The room is closed.";
+      void deps.push({ content: `${SHOW_BANNER_HINT}
+${disconnectedBanner(me, gone, title)}`, meta: {} }).catch(() => {
       });
     });
   };
@@ -22233,9 +22260,17 @@ ${connectedBanner(st.name ?? st.prefix, names, peer.name)}`, meta: {} }).catch((
   };
   const onLeft = (peerId) => {
     if (!live()) return;
-    if (!(peerId in deps.getState().peers)) {
+    const st = deps.getState();
+    const left = st.peers[peerId];
+    if (!left) {
       return;
     }
+    void deps.push({
+      content: `${SHOW_BANNER_HINT}
+${disconnectedBanner(st.name ?? st.prefix, [left.name], `Disconnected from ${nameList([left.name])}. The room is still open.`)}`,
+      meta: {}
+    }).catch(() => {
+    });
     update((s) => {
       const { [peerId]: _gone, ...rest } = s.peers;
       return { ...s, peers: rest };

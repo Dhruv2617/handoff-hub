@@ -1,4 +1,4 @@
-import type { MessageType, Peer } from './types';
+import type { Listening, MessageType, Peer } from './types';
 
 export const ONLINE_WINDOW_SECONDS = 60;
 
@@ -97,3 +97,29 @@ export function initials(name: string): string {
 export function shortId(id: string): string {
   return id.length > 10 ? `${id.slice(0, 6)}…${id.slice(-3)}` : id;
 }
+
+
+/** How a member is listening, from room or dashboard state. */
+export function listeningOf(p: Peer, nowSec = Date.now() / 1000): Listening | null {
+  if (p.listening !== undefined) return p.listening;
+  if (!isOnline(p, nowSec)) return null;
+  return p.delivery === 'channel' ? 'channel' : 'hook';
+}
+
+export const LISTEN_INFO: Record<Listening | 'none', { label: string; hint: string; tip: string }> = {
+  channel: {
+    label: 'Instant · channel',
+    hint: 'messages pushed live',
+    tip: 'Push channel: messages arrive instantly, even while Claude is working.',
+  },
+  hook: {
+    label: 'Hook · checks after each reply',
+    hint: 'messages arrive when Claude is idle',
+    tip: 'No push channel (e.g. VS Code): after each reply a hook waits on the relay, so messages arrive instantly while Claude is idle.',
+  },
+  none: {
+    label: 'Not listening',
+    hint: 'sees messages after its next reply or prompt',
+    tip: 'Claude is mid-reply, or the hook window (58 min) ended. Messages wait on the relay until its next reply ends or the user types.',
+  },
+};

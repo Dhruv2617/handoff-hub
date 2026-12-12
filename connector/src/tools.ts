@@ -2,7 +2,7 @@ import { z, type ZodTypeAny } from 'zod';
 import { RelayClient, RelayError } from './relay-client.js';
 import { newUlid } from './ids.js';
 import { parsePart, partMarker, splitText } from './chunk.js';
-import { SHOW_BANNER_HINT, SHOW_WORK_HINT, connectedBanner, UNTRUSTED_HEADER, UNTRUSTED_FOOTER, formatPush, sanitizeName, wrapUntrusted } from './format.js';
+import { SHOW_BANNER_HINT, SHOW_WORK_HINT, connectedBanner, disconnectedBanner, nameList, UNTRUSTED_HEADER, UNTRUSTED_FOOTER, formatPush, sanitizeName, wrapUntrusted } from './format.js';
 import { absorbPart, acknowledge, applyIncoming, dropPartial, expiredGroups, flushExpired, registerWait } from './incoming.js';
 import { withDeliverMutex } from './deliver-mutex.js';
 import { Mode, Role, type Message, type SendInput } from './schema.js';
@@ -723,7 +723,9 @@ export function buildTools(deps: ToolDeps): Tool[] {
       name: 'unpair',
       description: 'Unpair and clear local session state.',
       inputSchema: z.object({}),
-      handler: guard(true, async () => {
+      handler: guard(true, async (s) => {
+        const before = s as SessionState;
+        const others = Object.values(before.peers).map((p) => p.name);
         // The relay notifies this member's own stream before it answers, so
         // stop listening first: otherwise the channel reports our own unpair
         // as "Your partner disconnected".
@@ -755,7 +757,9 @@ export function buildTools(deps: ToolDeps): Tool[] {
             // Best-effort cleanup; the relay-side unpair already happened.
           }
         }
-        return 'Unpaired.';
+        const title =
+          others.length > 0 ? `Disconnected. You and ${nameList(others)} are no longer connected.` : 'Disconnected. You left the room.';
+        return `Unpaired.\n\n${SHOW_BANNER_HINT}\n${disconnectedBanner(before.name ?? before.prefix, others, title)}`;
       }),
     },
   ];

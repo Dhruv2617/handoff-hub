@@ -117,6 +117,23 @@ export function formatPush(msg: Message, ctx: PushContext): FormattedPush {
 const MAX_FIGURES = 6;
 export function connectedBanner(me: string, others: string[], joined?: string): string {
   const all = [sanitizeName(me), ...others.map((n) => sanitizeName(n))];
+  const out = ['', `  *** ${all.length === 2 ? `We are connected now! ${all[0]} and ${all[1]}.` : `We are connected now! ${all.length} of us in this room.`} ***`, '', ...figures(all, false)];
+  if (joined) out.unshift(`${sanitizeName(joined)} joined the room.`);
+  return out.join('\n');
+}
+
+/**
+ * The "disconnected" picture: this session and the members who left, hands
+ * apart. `title` says who left and whether the room is gone.
+ */
+export function disconnectedBanner(me: string, gone: string[], title: string): string {
+  const all = [sanitizeName(me), ...gone.map((n) => sanitizeName(n))];
+  return ['', `  *** ${title} ***`, '', ...figures(all, true)].join('\n');
+}
+
+/** Stick figures in a row, names underneath, "(you)" under the first.
+ * Joined hands, or (broken) hands apart. */
+function figures(all: string[], broken: boolean): string[] {
   const shown = all.slice(0, MAX_FIGURES);
   const extra = all.length - shown.length;
   const width = Math.min(16, Math.max(9, ...shown.map((n) => n.length + 2)));
@@ -140,6 +157,13 @@ export function connectedBanner(me: string, others: string[], joined?: string): 
     if (i < shown.length - 1) {
       const next = (i + 1) * width + Math.floor(width / 2);
       for (let x = c + 2; x <= next - 2; x++) body[x] = '_';
+      if (broken) {
+        // Hands let go: a gap with a break mark in the middle.
+        const mid = Math.floor((c + next) / 2);
+        for (let x = mid - 2; x <= mid + 2; x++) body[x] = ' ';
+        body[mid] = '/';
+        body[mid + 1] = '/';
+      }
     }
     legs[c - 1] = '/';
     legs[c + 1] = '\\';
@@ -147,12 +171,14 @@ export function connectedBanner(me: string, others: string[], joined?: string): 
     if (i === 0) put(tag, c, '(you)');
   });
   const lines = [head, body, legs, name, tag].map((r) => ('  ' + r.join('')).trimEnd());
-  const title =
-    all.length === 2 ? `We are connected now! ${all[0]} and ${all[1]}.` : `We are connected now! ${all.length} of us in this room.`;
-  const out = ['', `  *** ${title} ***`, '', ...lines];
-  if (extra > 0) out.push(`  ...and ${extra} more`);
-  if (joined) out.unshift(`${sanitizeName(joined)} joined the room.`);
-  return out.join('\n');
+  if (extra > 0) lines.push(`  ...and ${extra} more`);
+  return lines;
+}
+
+/** Names joined for a sentence: "A", "A and B", "A, B and C". */
+export function nameList(names: string[]): string {
+  const n = names.map((x) => sanitizeName(x));
+  return n.length <= 1 ? (n[0] ?? 'a room member') : `${n.slice(0, -1).join(', ')} and ${n[n.length - 1]}`;
 }
 
 /** Tells Claude to show the banner as is, so the user sees the picture. */

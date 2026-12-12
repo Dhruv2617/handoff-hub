@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import { connectedBanner } from '../src/format.js';
+import { connectedBanner, disconnectedBanner, nameList } from '../src/format.js';
 
 describe('connectedBanner', () => {
   test('two members: names, handshake, (you) under own figure', () => {
@@ -23,5 +23,20 @@ describe('connectedBanner', () => {
     const b = connectedBanner('Me', ['a', 'b', 'c', 'd', 'e', 'f', 'g<script>']);
     expect(b).toContain('...and 2 more');
     expect(b).not.toContain('<');
+  });
+});
+
+describe('disconnectedBanner', () => {
+  test('hands apart, title, (you) first', () => {
+    const b = disconnectedBanner('Jolly Wombat', ['Nimble Raven'], 'Disconnected. The room is closed.');
+    expect(b).toContain('*** Disconnected. The room is closed. ***');
+    expect(b).toContain('//');
+    expect(b).not.toMatch(/\/\|\\_+\/\|\\/);
+    expect(b).toContain('(you)');
+  });
+  test('nameList reads naturally', () => {
+    expect(nameList(['A'])).toBe('A');
+    expect(nameList(['A', 'B'])).toBe('A and B');
+    expect(nameList(['A', 'B', 'C'])).toBe('A, B and C');
   });
 });

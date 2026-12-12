@@ -601,6 +601,15 @@ Answer this with the reply tool (in_reply_to: "${msg.question_id}"), giving full
 var MAX_FIGURES = 6;
 function connectedBanner(me, others, joined) {
   const all = [sanitizeName(me), ...others.map((n) => sanitizeName(n))];
+  const out = ["", `  *** ${all.length === 2 ? `We are connected now! ${all[0]} and ${all[1]}.` : `We are connected now! ${all.length} of us in this room.`} ***`, "", ...figures(all, false)];
+  if (joined) out.unshift(`${sanitizeName(joined)} joined the room.`);
+  return out.join("\n");
+}
+function disconnectedBanner(me, gone, title) {
+  const all = [sanitizeName(me), ...gone.map((n) => sanitizeName(n))];
+  return ["", `  *** ${title} ***`, "", ...figures(all, true)].join("\n");
+}
+function figures(all, broken) {
   const shown = all.slice(0, MAX_FIGURES);
   const extra = all.length - shown.length;
   const width = Math.min(16, Math.max(9, ...shown.map((n) => n.length + 2)));
@@ -624,6 +633,12 @@ function connectedBanner(me, others, joined) {
     if (i < shown.length - 1) {
       const next = (i + 1) * width + Math.floor(width / 2);
       for (let x = c + 2; x <= next - 2; x++) body[x] = "_";
+      if (broken) {
+        const mid = Math.floor((c + next) / 2);
+        for (let x = mid - 2; x <= mid + 2; x++) body[x] = " ";
+        body[mid] = "/";
+        body[mid + 1] = "/";
+      }
     }
     legs[c - 1] = "/";
     legs[c + 1] = "\\";
@@ -631,11 +646,12 @@ function connectedBanner(me, others, joined) {
     if (i === 0) put(tag, c, "(you)");
   });
   const lines = [head, body, legs, name, tag].map((r) => ("  " + r.join("")).trimEnd());
-  const title = all.length === 2 ? `We are connected now! ${all[0]} and ${all[1]}.` : `We are connected now! ${all.length} of us in this room.`;
-  const out = ["", `  *** ${title} ***`, "", ...lines];
-  if (extra > 0) out.push(`  ...and ${extra} more`);
-  if (joined) out.unshift(`${sanitizeName(joined)} joined the room.`);
-  return out.join("\n");
+  if (extra > 0) lines.push(`  ...and ${extra} more`);
+  return lines;
+}
+function nameList(names) {
+  const n = names.map((x) => sanitizeName(x));
+  return n.length <= 1 ? n[0] ?? "a room member" : `${n.slice(0, -1).join(", ")} and ${n[n.length - 1]}`;
 }
 var SHOW_BANNER_HINT = "Show the user the picture below exactly as it is, inside a code block, then one line saying who is connected.";
 
@@ -999,11 +1015,19 @@ async function main() {
           peers[p.id] = { name: p.name, role: p.role };
         }
         const joined = me.peers.filter((p) => !(p.id in fresh.peers));
+        const left = Object.entries(fresh.peers).filter(([id]) => !(id in peers)).map(([, p]) => p.name);
         saveState(cwd, { ...fresh, peers, mode: me.peer?.mode ?? fresh.mode }, sessionId);
-        if (joined.length === 0) return null;
-        const names = me.peers.map((p) => p.name);
+        const myName = fresh.name ?? fresh.prefix;
+        const parts = [];
+        if (left.length > 0) {
+          parts.push(disconnectedBanner(myName, left, `Disconnected from ${nameList(left)}. The room is still open.`));
+        }
+        if (joined.length > 0) {
+          parts.push(connectedBanner(myName, me.peers.map((p) => p.name), joined.map((p) => p.name).join(", ")));
+        }
+        if (parts.length === 0) return null;
         return `Handoff Hub: ${SHOW_BANNER_HINT}
-${connectedBanner(fresh.name ?? fresh.prefix, names, joined.map((p) => p.name).join(", "))}`;
+${parts.join("\n")}`;
       } catch {
         return null;
       }
@@ -1075,9 +1099,15 @@ ${connectedBanner(fresh.name ?? fresh.prefix, names, joined.map((p) => p.name).j
             log(sessionId, `stop: relay rejected the pairing (${e.status})`);
             if (after && after.pairingId && after.closedNoticeFor !== token) {
               saveState(cwd, { ...after, closedNoticeFor: token }, sessionId);
+              const gone = Object.values(after.peers).map((p) => p.name);
+              const title = gone.length > 0 ? `Disconnected from ${nameList(gone)}. The room is closed.` : "Disconnected. The room is closed.";
               await writeAll(
                 process.stderr,
-                "Handoff Hub: this room is closed (the other member unpaired, or the room was deleted), so no more messages can arrive in it. Tell the user in one line. To talk again: run /handoff-hub:unpair, then /handoff-hub:pair.\n"
+                `Handoff Hub: ${SHOW_BANNER_HINT}
+${disconnectedBanner(after.name ?? after.prefix, gone, title)}
+
+This room is closed (the other member unpaired, or the room was deleted), so no more messages can arrive in it. To talk again: run /handoff-hub:unpair, then /handoff-hub:pair.
+`
               );
               process.exitCode = 2;
             }

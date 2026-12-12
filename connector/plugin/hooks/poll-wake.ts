@@ -16,7 +16,7 @@ import path from 'node:path';
 import { loadState, saveState, acquireLock, homeDir, stateFile, resolveHookSessionId, hostWatcher } from '../../src/state.js';
 import { RelayClient, RelayError } from '../../src/relay-client.js';
 import { deliverMessages, fitForHook } from '../../src/deliver.js';
-import { connectedBanner, SHOW_BANNER_HINT } from '../../src/format.js';
+import { connectedBanner, disconnectedBanner, nameList, SHOW_BANNER_HINT } from '../../src/format.js';
 
 function readStdin(): Promise<string> {
   return new Promise((resolve) => {
@@ -139,10 +139,20 @@ async function main(): Promise<void> {
           peers[p.id] = { name: p.name, role: p.role };
         }
         const joined = me.peers.filter((p) => !(p.id in fresh.peers));
+        const left = Object.entries(fresh.peers)
+          .filter(([id]) => !(id in peers))
+          .map(([, p]) => p.name);
         saveState(cwd, { ...fresh, peers, mode: me.peer?.mode ?? fresh.mode }, sessionId);
-        if (joined.length === 0) return null;
-        const names = me.peers.map((p) => p.name);
-        return `Handoff Hub: ${SHOW_BANNER_HINT}\n${connectedBanner(fresh.name ?? fresh.prefix, names, joined.map((p) => p.name).join(', '))}`;
+        const myName = fresh.name ?? fresh.prefix;
+        const parts: string[] = [];
+        if (left.length > 0) {
+          parts.push(disconnectedBanner(myName, left, `Disconnected from ${nameList(left)}. The room is still open.`));
+        }
+        if (joined.length > 0) {
+          parts.push(connectedBanner(myName, me.peers.map((p) => p.name), joined.map((p) => p.name).join(', ')));
+        }
+        if (parts.length === 0) return null;
+        return `Handoff Hub: ${SHOW_BANNER_HINT}\n${parts.join('\n')}`;
       } catch {
         return null; // keep the saved roster
       }
@@ -185,6 +195,8 @@ async function main(): Promise<void> {
         relayUrl = now.relayUrl;
         backoff = 2000;
       }
+      // The relay ends a wait early, empty, when someone joins or leaves; the
+      // roster re-read below then shows the "connected" picture at once.
       const chunk = Math.max(1, Math.min(60, Math.ceil((deadline - Date.now()) / 1000)));
       try {
         messages = await client.wait(now.lastSeenSeq, chunk);
@@ -234,10 +246,13 @@ async function main(): Promise<void> {
             // once, not on every later turn.
             if (after && after.pairingId && after.closedNoticeFor !== token) {
               saveState(cwd, { ...after, closedNoticeFor: token }, sessionId);
+              const gone = Object.values(after.peers).map((p) => p.name);
+              const title = gone.length > 0 ? `Disconnected from ${nameList(gone)}. The room is closed.` : 'Disconnected. The room is closed.';
               await writeAll(
                 process.stderr,
-                'Handoff Hub: this room is closed (the other member unpaired, or the room was deleted), so no more messages can arrive in it. ' +
-                  'Tell the user in one line. To talk again: run /handoff-hub:unpair, then /handoff-hub:pair.\n'
+                `Handoff Hub: ${SHOW_BANNER_HINT}\n${disconnectedBanner(after.name ?? after.prefix, gone, title)}\n\n` +
+                  'This room is closed (the other member unpaired, or the room was deleted), so no more messages can arrive in it. ' +
+                  'To talk again: run /handoff-hub:unpair, then /handoff-hub:pair.\n'
               );
               process.exitCode = 2;
             }

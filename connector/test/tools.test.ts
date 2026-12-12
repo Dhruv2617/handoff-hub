@@ -386,7 +386,8 @@ describe('buildTools', () => {
   test('unpair still cleans up locally when the relay says 401 (room already closed)', async () => {
     fakeClient.unpair.mockRejectedValue(new RelayError(401, 'unauthorized', {}));
     const result = await call('unpair', {});
-    expect(result).toBe('Unpaired.');
+    expect(result).toMatch(/^Unpaired\./);
+    expect(result).toContain('Disconnected');
     expect(onUnpaired).toHaveBeenCalledTimes(1);
   });
 

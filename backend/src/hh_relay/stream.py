@@ -166,6 +166,16 @@ def is_online(peer_id: str) -> bool:
     return ended is not None and time.monotonic() - ended < WAIT_GRACE_SECONDS
 
 
+def listening_via(peer_id: str) -> str | None:
+    """How peer_id is listening: 'channel' (an open SSE stream, the MCP push
+    channel), 'hook' (the Stop-hook long-poll, e.g. VS Code), or None."""
+    if _open_streams.get(peer_id, 0) > 0:
+        return "channel"
+    if is_online(peer_id):
+        return "hook"
+    return None
+
+
 def online_peer_ids() -> set[str]:
     """Every peer currently counted online by is_online()."""
     candidates = set(_open_streams) | set(_open_waits) | set(_last_wait_end)

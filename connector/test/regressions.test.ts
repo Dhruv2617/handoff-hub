@@ -195,7 +195,7 @@ describe('channel batches', () => {
     await h;
     await tick();
     expect(pushed[0]).toContain('last words');
-    expect(pushed[1]).toBe('Your partner disconnected (unpaired).');
+    expect(pushed[1]).toContain('The room is closed.');
 
     // A channel stopped first (self-unpair) never reports a partner disconnect.
     let st2 = baseState();

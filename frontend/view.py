@@ -191,6 +191,10 @@ def mark_online(peers: list[dict], now: float | None = None) -> None:
     now = time.time() if now is None else now
     for p in peers:
         p["online"] = bool(p["last_seen"]) and now - float(p["last_seen"]) < ONLINE_WINDOW_SECONDS
+        # How a listening member gets messages: 'channel' (instant push) or
+        # 'hook' (Stop-hook long-poll); None when not listening.
+        via = p.get("delivery")
+        p["listening"] = (via if via in ("channel", "hook") else "hook") if p["online"] else None
 
 
 def fetch_room_state(conn, pairing_id: str) -> dict:

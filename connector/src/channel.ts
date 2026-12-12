@@ -1,7 +1,7 @@
 import type { RelayClient } from './relay-client.js';
 import type { Message } from './schema.js';
 import type { SessionState } from './state.js';
-import { connectedBanner, formatPush, SHOW_BANNER_HINT, type FormattedPush } from './format.js';
+import { connectedBanner, disconnectedBanner, formatPush, nameList, SHOW_BANNER_HINT, type FormattedPush } from './format.js';
 import { absorbPart, acknowledge, applyIncoming, dropPartial, expiredGroups } from './incoming.js';
 import { withDeliverMutex } from './deliver-mutex.js';
 
@@ -175,8 +175,12 @@ export function startChannel(deps: ChannelDeps): { stop(): void } {
     if (!live()) return;
     queue = queue.then(() => {
       if (!live()) return;
+      const st = deps.getState();
+      const gone = Object.values(st.peers).map((p) => p.name);
+      const me = st.name ?? st.prefix;
       deps.onUnpaired?.();
-      void deps.push({ content: 'Your partner disconnected (unpaired).', meta: {} }).catch(() => {});
+      const title = gone.length > 0 ? `Disconnected from ${nameList(gone)}. The room is closed.` : 'Disconnected. The room is closed.';
+      void deps.push({ content: `${SHOW_BANNER_HINT}\n${disconnectedBanner(me, gone, title)}`, meta: {} }).catch(() => {});
     });
   };
 
@@ -201,9 +205,17 @@ export function startChannel(deps: ChannelDeps): { stop(): void } {
   };
   const onLeft = (peerId: string): void => {
     if (!live()) return;
-    if (!(peerId in deps.getState().peers)) {
+    const st = deps.getState();
+    const left = st.peers[peerId];
+    if (!left) {
       return;
     }
+    void deps
+      .push({
+        content: `${SHOW_BANNER_HINT}\n${disconnectedBanner(st.name ?? st.prefix, [left.name], `Disconnected from ${nameList([left.name])}. The room is still open.`)}`,
+        meta: {},
+      })
+      .catch(() => {});
     update((s) => {
       const { [peerId]: _gone, ...rest } = s.peers;
       return { ...s, peers: rest };

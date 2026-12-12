@@ -1,5 +1,5 @@
 import { AnimatePresence, motion } from 'motion/react';
-import { Ban, Inbox, KeyRound, Loader2, MessagesSquare, Radio, Users } from 'lucide-react';
+import { Ban, Inbox, Info, KeyRound, Loader2, MessagesSquare, Radio, Users } from 'lucide-react';
 import { useCallback, useMemo, useRef, useState } from 'react';
 import { Compose } from '../components/Compose';
 import { Members, type MembersHandle } from '../components/Members';
@@ -26,7 +26,7 @@ export default function Room({ roomId }: { roomId: string }) {
   const [token] = useState(() => takeViewToken(roomId));
   const members = useRef<MembersHandle>(null);
   const onEvent = useCallback((e: StreamMessageEvent) => members.current?.fly(e), []);
-  const { me, state, online, conn, refresh, setMode } = useRoom(roomId, token, onEvent);
+  const { me, state, listening, conn, refresh, setMode } = useRoom(roomId, token, onEvent);
   const [filter, setFilter] = useState<Filter>('all');
   const [modeErr, setModeErr] = useState('');
   const [modeBusy, setModeBusy] = useState(false);
@@ -50,7 +50,7 @@ export default function Room({ roomId }: { roomId: string }) {
   }, [feed]);
 
   const peers = state?.peers ?? [];
-  const onlineCount = peers.filter((p) => online.has(p.id)).length;
+  const onlineCount = peers.filter((p) => listening[p.id]).length;
   const c = CONN_LABEL[conn];
   const locked = conn === 'closed' || conn === 'revoked';
 
@@ -124,13 +124,21 @@ export default function Room({ roomId }: { roomId: string }) {
               <h2 className="flex items-center gap-2 text-sm font-semibold text-zinc-200">
                 <Users className="size-4 text-violet-300" /> Members
               </h2>
-              <span className="text-xs text-zinc-500">
+              <span
+                className="inline-flex cursor-help items-center gap-1 text-xs text-zinc-500"
+                title={
+                  'Instant (channel): messages pushed live, even while Claude works.\n' +
+                  'Hook: no push channel (e.g. VS Code); messages arrive while Claude is idle.\n' +
+                  'Not listening: mid-reply, or the hook window ended; messages wait for its next reply or prompt.'
+                }
+              >
                 <span className="text-emerald-400">{onlineCount}</span> / {peers.length} listening
+                <Info className="size-3.5 text-zinc-600" />
               </span>
             </div>
             {state ? (
               peers.length ? (
-                <Members ref={members} peers={peers} online={online} meId={me?.peer_id} />
+                <Members ref={members} peers={peers} listening={listening} meId={me?.peer_id} />
               ) : (
                 <p className="text-sm text-zinc-500">Nobody is in this room.</p>
               )
