@@ -84,7 +84,7 @@ export function homeDir(): string {
  * malformed besides.
  */
 export function defaultRelayUrl(): string {
-  const FALLBACK = 'https://handoff-hub-relay-kush.fly.dev';
+  const FALLBACK = 'https://hh-relay-kush.fly.dev';
   const fromEnv = process.env.HANDOFF_HUB_RELAY_URL;
   if (!fromEnv) {
     return FALLBACK;

@@ -3,7 +3,7 @@
 # See https://docs.fly.io/reference/configuration for information about how to use this file.
 #
 
-app = 'handoff-hub-relay-kush'
+app = 'hh-relay-kush'
 primary_region = 'sin'
 
 # Build context is the repo root, not this directory (Dockerfile copies
@@ -20,7 +20,7 @@ primary_region = 'sin'
   processes = ['app']
 
 # Viewer, on its own external port (no free port 443/80 left -- those
-# belong to http_service above): https://handoff-hub-relay-kush.fly.dev:8788
+# belong to http_service above): https://hh-relay-kush.fly.dev:8788
 [[services]]
   internal_port = 8788
   protocol = 'tcp'
@@ -37,7 +37,7 @@ primary_region = 'sin'
 # visitor's browser, so it needs the relay's public address (the viewer itself
 # talks to the relay on localhost inside the container).
 [env]
-  HH_PUBLIC_RELAY_URL = 'https://handoff-hub-relay-kush.fly.dev'
+  HH_PUBLIC_RELAY_URL = 'https://hh-relay-kush.fly.dev'
 
 [mounts]
   source = 'hh_data'
