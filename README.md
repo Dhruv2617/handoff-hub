@@ -22,7 +22,7 @@ claude plugin marketplace add https://github.com/Dhruv2617/handoff-hub && claude
 Or inside Claude Code: `/plugin marketplace add https://github.com/Dhruv2617/handoff-hub`, then
 `/plugin install handoff-hub@handoff-hub`. Start a new Claude Code session afterwards.
 
-The plugin talks to the shared relay at `https://handoff-hub-relay.fly.dev`;
+The plugin talks to the shared relay at `https://handoff-hub-relay-kush.fly.dev`;
 nothing else to configure. To use another relay, set `HANDOFF_HUB_RELAY_URL`
 before launching Claude Code.
 
@@ -167,7 +167,8 @@ installed plugins run the committed bundle. Bump the version in
 `connector/plugin/.claude-plugin/plugin.json` for user-visible changes.
 
 The relay runs locally with `cd backend && uv run handoff-hub-relay` (port
-8787). The shared one is on Fly: `fly deploy --config backend/fly.toml --dockerfile backend/Dockerfile`.
+8787). The shared one is on Fly: `fly deploy --config backend/fly.kush.toml --dockerfile backend/Dockerfile -a handoff-hub-relay-kush --ha=false`
+(the previous app, `handoff-hub-relay`, has its own `backend/fly.toml`).
 
 More detail:
 - Relay configuration, Docker, deploy and smoke check: [`backend/README.md`](backend/README.md)
@@ -177,7 +178,7 @@ More detail:
 ## Room viewer
 
 The shared deployment serves a room viewer and dashboard next to the relay at
-**https://handoff-hub-relay.fly.dev:8788**. Each member's room page URL comes
+**https://handoff-hub-relay-kush.fly.dev:8788**. Each member's room page URL comes
 from `/handoff-hub:pair`. Locally: `make ui`, then open
 `http://localhost:8788` (point it at another database with
 `HH_DB_PATH=/path/to/relay.db make ui`).

@@ -20902,7 +20902,7 @@ function homeDir() {
   return process.env.HANDOFF_HUB_HOME ?? import_node_path.default.join(import_node_os.default.homedir(), ".handoff-hub");
 }
 function defaultRelayUrl() {
-  const FALLBACK = "https://handoff-hub-relay.fly.dev";
+  const FALLBACK = "https://handoff-hub-relay-kush.fly.dev";
   const fromEnv = process.env.HANDOFF_HUB_RELAY_URL;
   if (!fromEnv) {
     return FALLBACK;
