@@ -5,8 +5,12 @@
   "compatibility_date": "2025-12-01",
   "compatibility_flags": ["nodejs_compat", "enable_request_signal"],
 
-  // Worker logs in the Cloudflare dashboard (counts against free-plan log limits).
-  "observability": { "enabled": true },
+  // Worker logs and traces in the Cloudflare dashboard (both count against free-plan limits).
+  // Traces are sampled; raise head_sampling_rate to 1 to capture every request.
+  "observability": {
+    "enabled": true,
+    "traces": { "enabled": true, "head_sampling_rate": 0.1 }
+  },
 
   // The room viewer (React app). Build it first: `npm run build:web`.
   // Worker-first for everything except hashed build assets, so HTML gets the
