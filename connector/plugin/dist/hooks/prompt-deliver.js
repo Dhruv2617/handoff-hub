@@ -907,6 +907,11 @@ async function main() {
   if (!state || !state.pairingId) {
     return;
   }
+  if (state.listenPausedAt) {
+    const { listenPausedAt: _paused, ...rest } = state;
+    saveState(cwd, rest, sessionId);
+    log(sessionId, "listening resumed by the user");
+  }
   if (process.env.HANDOFF_HUB_NO_CHANNEL !== "1" && state.channelSupported !== false) {
     return;
   }

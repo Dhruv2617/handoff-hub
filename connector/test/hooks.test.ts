@@ -392,7 +392,7 @@ describe('poll-wake.ts', () => {
     }
   });
 
-  test('exits 0 on timeout', async () => {
+  test('end of the idle hour: tells the user, in the session, and pauses listening', async () => {
     const relay = await startFakeRelay(() => []);
     try {
       const cwd = newCwd();
@@ -402,8 +402,19 @@ describe('poll-wake.ts', () => {
         { cwd },
         { HANDOFF_HUB_NO_CHANNEL: '1', HANDOFF_HUB_POLL_TIMEOUT_SECONDS: '1' }
       );
-      expect(result.status).toBe(0);
-      expect(result.stderr).toBe('');
+      expect(result.status).toBe(2);
+      expect(result.stderr).toContain('stopped listening after an hour idle');
+      expect(result.stderr).toContain('Say hi');
+      expect(loadState(cwd)!.listenPausedAt).toBeGreaterThan(0);
+      // The Stop hook that follows the notice turn must not start another window.
+      const next = await runHookExpectCode(
+        'poll-wake.ts',
+        { cwd },
+        { HANDOFF_HUB_NO_CHANNEL: '1', HANDOFF_HUB_POLL_TIMEOUT_SECONDS: '1' }
+      );
+      expect(next.status).toBe(0);
+      expect(next.stderr).toBe('');
+      expect(readFileSync(path.join(HOME_DIR, 'poll-wake.log'), 'utf8')).toContain('listening paused after an idle hour');
     } finally {
       relay.close();
     }
@@ -529,6 +540,19 @@ describe('prompt-deliver.ts', () => {
       // A second prompt does not show it again.
       const again = await runHookExpectCode('prompt-deliver.ts', { cwd, prompt: 'hi' }, { HANDOFF_HUB_NO_CHANNEL: undefined });
       expect(again.stdout).toBe('');
+    } finally {
+      relay.close();
+    }
+  });
+
+  test('the next prompt resumes listening that paused after an idle hour', async () => {
+    const relay = await startFakeRelay(() => []);
+    try {
+      const cwd = newCwd();
+      saveState(cwd, baseState({ relayUrl: relay.url, lastSeenSeq: 0, channelSupported: false, listenPausedAt: Date.now() }));
+      const result = await runHookExpectCode('prompt-deliver.ts', { cwd, prompt: 'hi' }, { HANDOFF_HUB_NO_CHANNEL: undefined });
+      expect(result.status).toBe(0);
+      expect(loadState(cwd)!.listenPausedAt).toBeUndefined();
     } finally {
       relay.close();
     }

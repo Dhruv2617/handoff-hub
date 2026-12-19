@@ -61,6 +61,9 @@ export type SessionState = {
   channelSupported?: boolean;
   /** Token whose room-closed notice the Stop-hook poll already showed. */
   closedNoticeFor?: string;
+  /** Hook mode: when the listening window ended after an hour idle (epoch ms). poll-wake
+   * then stays off until the user next types, so an idle session is not woken forever. */
+  listenPausedAt?: number;
 };
 
 export function homeDir(): string {

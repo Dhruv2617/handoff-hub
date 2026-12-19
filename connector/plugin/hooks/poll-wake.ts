@@ -79,6 +79,13 @@ async function main(): Promise<void> {
     log(sessionId, 'skip: no pairing state');
     return;
   }
+  // The previous window ended after an hour idle and told the user so: stay off
+  // until they type again (prompt-deliver clears this), instead of waking
+  // Claude every hour for a session nobody is watching.
+  if (state.listenPausedAt) {
+    log(sessionId, 'skip: listening paused after an idle hour (waits for the next prompt)');
+    return;
+  }
   log(sessionId, `start stop_hook_active=${input.stop_hook_active ?? 'n/a'} afterSeq=${state.lastSeenSeq} mode=${state.mode}`);
 
   // Primary delivery path is the MCP channel (Task 8). Run this fallback
@@ -268,6 +275,21 @@ async function main(): Promise<void> {
 
     if (!shown) {
       log(sessionId, 'window ended with no messages');
+      // Still paired to the same room, and the Claude session is still there:
+      // tell the user, in the session, that live listening is stopping.
+      const last = loadState(cwd, sessionId);
+      if (hostAlive() && last && last.pairingId && last.peerToken === token) {
+        saveState(cwd, { ...last, listenPausedAt: Date.now() }, sessionId);
+        await writeAll(
+          process.stderr,
+          'Handoff Hub: this session has been idle for about an hour, so it has stopped listening for room messages. ' +
+            'It is still in the room, and anything sent meanwhile waits and is delivered when the user next types. ' +
+            'Tell the user in one short line, in these words: "Handoff Hub: I stopped listening after an hour idle. ' +
+            'Say hi (or anything) to start listening again." Do nothing else.\n'
+        );
+        process.exitCode = 2;
+        log(sessionId, 'wake: idle notice, listening paused');
+      }
     }
   } finally {
     lock.release();

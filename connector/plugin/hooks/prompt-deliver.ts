@@ -11,7 +11,7 @@
 // Fail safe: any error exits 0 with no output, so the prompt always goes on.
 import { appendFileSync, mkdirSync } from 'node:fs';
 import path from 'node:path';
-import { loadState, homeDir, resolveHookSessionId } from '../../src/state.js';
+import { loadState, saveState, homeDir, resolveHookSessionId } from '../../src/state.js';
 import { RelayClient } from '../../src/relay-client.js';
 import { deliverMessages, fetchSince, fitForHook } from '../../src/deliver.js';
 
@@ -52,6 +52,13 @@ async function main(): Promise<void> {
   const state = loadState(cwd, sessionId);
   if (!state || !state.pairingId) {
     return;
+  }
+  // The user is back: listening (paused after an idle hour) starts again with
+  // the Stop hook that follows this turn.
+  if (state.listenPausedAt) {
+    const { listenPausedAt: _paused, ...rest } = state;
+    saveState(cwd, rest, sessionId);
+    log(sessionId, 'listening resumed by the user');
   }
   // With a working channel the MCP server delivers live; adding a second
   // path there would only race it.
