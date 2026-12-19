@@ -48,6 +48,11 @@ function log(sessionId: string | undefined, event: string): void {
 // the hard stop.
 const MAX_WINDOW_SECONDS = 3480;
 const HARD_LIMIT_SECONDS = 3600;
+// How long a session keeps listening after its last turn. An open long-poll
+// keeps the relay's room active (billed time on the free plan), so an idle
+// session stops listening after this and tells the user; the next prompt
+// starts it again.
+const IDLE_MINUTES = 20;
 
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -79,11 +84,11 @@ async function main(): Promise<void> {
     log(sessionId, 'skip: no pairing state');
     return;
   }
-  // The previous window ended after an hour idle and told the user so: stay off
+  // The previous window ended after the idle period and told the user so: stay off
   // until they type again (prompt-deliver clears this), instead of waking
   // Claude every hour for a session nobody is watching.
   if (state.listenPausedAt) {
-    log(sessionId, 'skip: listening paused after an idle hour (waits for the next prompt)');
+    log(sessionId, 'skip: listening paused after the idle period (waits for the next prompt)');
     return;
   }
   log(sessionId, `start stop_hook_active=${input.stop_hook_active ?? 'n/a'} afterSeq=${state.lastSeenSeq} mode=${state.mode}`);
@@ -129,7 +134,7 @@ async function main(): Promise<void> {
 
   log(sessionId, 'lock acquired');
   try {
-    const timeoutSeconds = Math.min(Number(process.env.HANDOFF_HUB_POLL_TIMEOUT_SECONDS ?? '3600') || 3600, MAX_WINDOW_SECONDS);
+    const timeoutSeconds = Math.min(Number(process.env.HANDOFF_HUB_POLL_TIMEOUT_SECONDS ?? String(IDLE_MINUTES * 60)) || IDLE_MINUTES * 60, MAX_WINDOW_SECONDS);
     let client = new RelayClient(state.relayUrl, state.peerToken);
     let token = state.peerToken;
     let relayUrl = state.relayUrl;
@@ -282,9 +287,9 @@ async function main(): Promise<void> {
         saveState(cwd, { ...last, listenPausedAt: Date.now() }, sessionId);
         await writeAll(
           process.stderr,
-          'Handoff Hub: this session has been idle for about an hour, so it has stopped listening for room messages. ' +
+          `Handoff Hub: this session has been idle for about ${IDLE_MINUTES} minutes, so it has stopped listening for room messages. ` +
             'It is still in the room, and anything sent meanwhile waits and is delivered when the user next types. ' +
-            'Tell the user in one short line, in these words: "Handoff Hub: I stopped listening after an hour idle. ' +
+            `Tell the user in one short line, in these words: "Handoff Hub: I stopped listening after ${IDLE_MINUTES} minutes idle. ` +
             'Say hi (or anything) to start listening again." Do nothing else.\n'
         );
         process.exitCode = 2;

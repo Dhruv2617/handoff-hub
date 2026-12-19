@@ -53,7 +53,7 @@ async function main(): Promise<void> {
   if (!state || !state.pairingId) {
     return;
   }
-  // The user is back: listening (paused after an idle hour) starts again with
+  // The user is back: listening (paused after the idle period) starts again with
   // the Stop hook that follows this turn.
   if (state.listenPausedAt) {
     const { listenPausedAt: _paused, ...rest } = state;

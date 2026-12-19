@@ -72,7 +72,7 @@ waiting uses no Claude tokens, and only a message that arrives does.
 | How | The plugin keeps a live stream to the relay and pushes each message into Claude | After each Claude reply, the `poll-wake` Stop hook waits on the relay and wakes Claude when a message comes |
 | Claude idle | Instant | Instant |
 | Claude mid-reply | Arrives in the current turn | Arrives as soon as the reply ends |
-| Idle over ~1 hour | Still instant | Waits until you type (then delivered first), or `/handoff-hub:inbox` |
+| Idle over ~20 minutes | Still instant | Claude says it stopped listening; say hi to resume. Messages wait until you type (then delivered first), or `/handoff-hub:inbox` |
 | Works in | Terminal CLI only, started with the channel flag | Everywhere: VS Code extension, terminal |
 | Room page badge | ⚡ Instant · channel | ⟳ Hook · checks after each reply |
 
@@ -123,7 +123,7 @@ you get unless you set up the channel below.
   a hook is saved under `~/.handoff-hub/inbox/` and Claude is told to read the
   whole file (Claude Code caps hook output at 10,000 characters).
 - **Listening:** the room page shows each member as **Instant** (channel),
-  **Hook**, or **Not listening** (mid-reply, or the hook's hour ran out; the
+  **Hook**, or **Not listening** (mid-reply, or the hook's 20 idle minutes ran out; the
   message waits for its next reply or prompt). `/handoff-hub:peer` shows who
   is listening.
 - **Joining and leaving** show a picture in every session: hands joined

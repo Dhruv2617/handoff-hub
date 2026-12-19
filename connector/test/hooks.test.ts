@@ -392,7 +392,7 @@ describe('poll-wake.ts', () => {
     }
   });
 
-  test('end of the idle hour: tells the user, in the session, and pauses listening', async () => {
+  test('end of the idle period: tells the user, in the session, and pauses listening', async () => {
     const relay = await startFakeRelay(() => []);
     try {
       const cwd = newCwd();
@@ -403,7 +403,7 @@ describe('poll-wake.ts', () => {
         { HANDOFF_HUB_NO_CHANNEL: '1', HANDOFF_HUB_POLL_TIMEOUT_SECONDS: '1' }
       );
       expect(result.status).toBe(2);
-      expect(result.stderr).toContain('stopped listening after an hour idle');
+      expect(result.stderr).toContain('stopped listening after 20 minutes idle');
       expect(result.stderr).toContain('Say hi');
       expect(loadState(cwd)!.listenPausedAt).toBeGreaterThan(0);
       // The Stop hook that follows the notice turn must not start another window.
@@ -414,7 +414,7 @@ describe('poll-wake.ts', () => {
       );
       expect(next.status).toBe(0);
       expect(next.stderr).toBe('');
-      expect(readFileSync(path.join(HOME_DIR, 'poll-wake.log'), 'utf8')).toContain('listening paused after an idle hour');
+      expect(readFileSync(path.join(HOME_DIR, 'poll-wake.log'), 'utf8')).toContain('listening paused after the idle period');
     } finally {
       relay.close();
     }
@@ -545,7 +545,7 @@ describe('prompt-deliver.ts', () => {
     }
   });
 
-  test('the next prompt resumes listening that paused after an idle hour', async () => {
+  test('the next prompt resumes listening that paused after the idle period', async () => {
     const relay = await startFakeRelay(() => []);
     try {
       const cwd = newCwd();

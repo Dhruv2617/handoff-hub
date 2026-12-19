@@ -957,6 +957,7 @@ function log(sessionId, event) {
 }
 var MAX_WINDOW_SECONDS = 3480;
 var HARD_LIMIT_SECONDS = 3600;
+var IDLE_MINUTES = 20;
 var sleep2 = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 function writeAll(stream, text) {
   return new Promise((resolve) => stream.write(text, () => resolve()));
@@ -979,7 +980,7 @@ async function main() {
     return;
   }
   if (state.listenPausedAt) {
-    log(sessionId, "skip: listening paused after an idle hour (waits for the next prompt)");
+    log(sessionId, "skip: listening paused after the idle period (waits for the next prompt)");
     return;
   }
   log(sessionId, `start stop_hook_active=${input.stop_hook_active ?? "n/a"} afterSeq=${state.lastSeenSeq} mode=${state.mode}`);
@@ -1005,7 +1006,7 @@ async function main() {
   }
   log(sessionId, "lock acquired");
   try {
-    const timeoutSeconds = Math.min(Number(process.env.HANDOFF_HUB_POLL_TIMEOUT_SECONDS ?? "3600") || 3600, MAX_WINDOW_SECONDS);
+    const timeoutSeconds = Math.min(Number(process.env.HANDOFF_HUB_POLL_TIMEOUT_SECONDS ?? String(IDLE_MINUTES * 60)) || IDLE_MINUTES * 60, MAX_WINDOW_SECONDS);
     let client = new RelayClient(state.relayUrl, state.peerToken);
     let token = state.peerToken;
     let relayUrl = state.relayUrl;
@@ -1131,7 +1132,8 @@ This room is closed (the other member unpaired, or the room was deleted), so no 
         saveState(cwd, { ...last, listenPausedAt: Date.now() }, sessionId);
         await writeAll(
           process.stderr,
-          'Handoff Hub: this session has been idle for about an hour, so it has stopped listening for room messages. It is still in the room, and anything sent meanwhile waits and is delivered when the user next types. Tell the user in one short line, in these words: "Handoff Hub: I stopped listening after an hour idle. Say hi (or anything) to start listening again." Do nothing else.\n'
+          `Handoff Hub: this session has been idle for about ${IDLE_MINUTES} minutes, so it has stopped listening for room messages. It is still in the room, and anything sent meanwhile waits and is delivered when the user next types. Tell the user in one short line, in these words: "Handoff Hub: I stopped listening after ${IDLE_MINUTES} minutes idle. Say hi (or anything) to start listening again." Do nothing else.
+`
         );
         process.exitCode = 2;
         log(sessionId, "wake: idle notice, listening paused");
