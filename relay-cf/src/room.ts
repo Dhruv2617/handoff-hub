@@ -411,10 +411,10 @@ export class Room extends DurableObject<Env> {
       const afterSeq = parsePyInt(q.get('after_seq'), 0);
       let timeout = parsePyFloat(q.get('timeout'), 30);
       timeout = Number.isNaN(timeout) ? 0 : Math.max(0, Math.min(timeout, MAX_WAIT_TIMEOUT));
-      return this.waitRoute(peer, afterSeq, timeout);
+      return await this.waitRoute(peer, afterSeq, timeout);
     }
     if ((m = /^\/v1\/messages\/([^/]+)\/status$/.exec(path)) && method === 'POST') {
-      return this.statusRoute(request, this.authRead(request), decodeURIComponent(m[1]!));
+      return await this.statusRoute(request, this.authRead(request), decodeURIComponent(m[1]!));
     }
     if (path === '/v1/questions' && method === 'GET') {
       const peer = this.auth(request);

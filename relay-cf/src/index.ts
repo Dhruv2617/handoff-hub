@@ -68,21 +68,21 @@ async function relay(request: Request, env: Env, url: URL): Promise<Response | n
     const token = bearerToken(request);
     const pid = token ? pairingIdOfToken(token) : null;
     if (!pid) throw fail(401, 'unauthorized');
-    return room(env, pid).fetch(request);
+    return await room(env, pid).fetch(request);
   }
 
   if ((m = /^\/v1\/rooms\/([^/]+)\/stream$/.exec(path))) {
     if (method !== 'GET') return json(405, { detail: 'Method Not Allowed' });
     // No such room (or a malformed id) is indistinguishable from a bad token.
     if (!isUlid(m[1]!)) throw fail(403, 'bad_view_token');
-    return room(env, m[1]!).fetch(request);
+    return await room(env, m[1]!).fetch(request);
   }
 
   if ((m = /^\/v1\/rooms\/([^/]+)\/peers\/([^/]+)\/(send|mode)$/.exec(path))) {
     if (method !== (m[3] === 'send' ? 'POST' : 'PUT')) return json(405, { detail: 'Method Not Allowed' });
     requireAdmin(request, env);
     if (!isUlid(m[1]!)) throw fail(404, 'peer_not_found');
-    return room(env, m[1]!).fetch(request);
+    return await room(env, m[1]!).fetch(request);
   }
 
   if ((m = /^\/v1\/admin\/pairings\/([^/]+)$/.exec(path))) {
