@@ -30,12 +30,9 @@ export function Compose({
   const area = useRef<HTMLTextAreaElement>(null);
   const others = peers.filter((p) => p.id !== meId);
 
-  // Fall back to everyone only once the member list has loaded and the chosen
-  // member is really gone; before that the list is empty and would wipe a
-  // saved choice on every reload.
-  useEffect(() => {
-    if (peers.length > 0 && to !== '*' && !others.some((p) => p.id === to)) setTo('*');
-  }, [peers.length, others, to]);
+  // The saved choice is never rewritten by the member list. If that member is
+  // not (yet) listed, send/show "everyone" for now but keep the saved value.
+  const effTo = to === '*' || peers.length === 0 || others.some((p) => p.id === to) ? to : '*';
   useEffect(() => {
     savePref(roomId, { to, type });
   }, [roomId, to, type]);
@@ -59,7 +56,7 @@ export function Compose({
     setBusy(true);
     setNote(null);
     try {
-      await api.send(roomId, token, { text: body, type, to });
+      await api.send(roomId, token, { text: body, type, to: effTo });
       setText('');
       setNote({ ok: true, text: 'Sent' });
       onSent();
@@ -91,7 +88,7 @@ export function Compose({
           ]}
         />
         <select
-          value={to}
+          value={effTo}
           onChange={(e) => setTo(e.target.value)}
           disabled={disabled}
           className="ml-auto rounded-xl bg-white/5 px-3 py-2 text-xs text-zinc-200 ring-1 ring-white/10 outline-none ring-inset focus:ring-violet-400/50 disabled:opacity-50"
