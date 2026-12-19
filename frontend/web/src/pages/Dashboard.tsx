@@ -1,3 +1,4 @@
+import { startPolling } from '../lib/poll';
 import { AnimatePresence, motion } from 'motion/react';
 import { Activity, ChevronDown, Clock, DoorOpen, Loader2, MessageSquare, Radio, Search, Trash2, Users, UserX } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
@@ -26,12 +27,12 @@ export default function Dashboard() {
   }, []);
 
   useEffect(() => {
-    load();
-    const t = setInterval(load, 5000);
-    const c = setInterval(() => tick((n) => n + 1), 15000);
+    // Rooms change rarely: poll slowly, and not at all while the tab is hidden.
+    const stopLoad = startPolling(load, 20_000);
+    const stopTick = startPolling(() => tick((n) => n + 1), 15_000);
     return () => {
-      clearInterval(t);
-      clearInterval(c);
+      stopLoad();
+      stopTick();
     };
   }, [load]);
 

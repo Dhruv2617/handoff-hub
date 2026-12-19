@@ -1,9 +1,12 @@
+import { startPolling } from '../lib/poll';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, ApiError } from '../lib/api';
 import { listeningOf } from '../lib/format';
 import type { Listening, Me, Peer, RoomState, RosterEvent, StreamMessageEvent } from '../lib/types';
 
 export type Conn = 'connecting' | 'live' | 'reconnecting' | 'closed' | 'revoked' | 'no-token';
+
+const ROOM_POLL_MS = 15_000;
 
 /** The view token comes once in ?as=; keep it for this tab only and take it
  * out of the address bar so it is not shared by accident. */
@@ -58,11 +61,12 @@ export function useRoom(roomId: string, token: string, onMessageEvent: (e: Strea
       .catch((e) => {
         if (!cancelled && e instanceof ApiError && e.status === 403) setConn('revoked');
       });
-    refresh();
-    const t = setInterval(refresh, 3000);
+    // The live stream carries new messages and roster changes; this poll is the
+    // fallback, so it is slow and paused while the tab is hidden.
+    const stopPolling = startPolling(refresh, ROOM_POLL_MS);
     return () => {
       cancelled = true;
-      clearInterval(t);
+      stopPolling();
     };
   }, [roomId, token, refresh]);
 
