@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react';
 import { Check, CircleOff, Copy, RefreshCw, Zap } from 'lucide-react';
 import { useState } from 'react';
-import { LISTEN_INFO, gradientFor, initials, typeStyle } from '../lib/format';
+import { LISTEN_INFO, emojiFor, gradientFor, typeStyle } from '../lib/format';
 import type { Listening } from '../lib/types';
 
 function Logo({ size = 28 }: { size?: number }) {
@@ -51,9 +51,9 @@ export function Avatar({
     <div className="relative shrink-0" style={{ width: size, height: size }}>
       <div
         className={`grid h-full w-full place-items-center rounded-xl bg-gradient-to-br ${gradientFor(id)} font-semibold text-white shadow-lg shadow-black/30`}
-        style={{ fontSize: size * 0.36 }}
+        style={{ fontSize: size * 0.5 }}
       >
-        {initials(name)}
+        {emojiFor(id, name)}
       </div>
       {online !== undefined && (
         <span className="absolute -right-0.5 -bottom-0.5 grid size-3.5 place-items-center rounded-full bg-ink-900">

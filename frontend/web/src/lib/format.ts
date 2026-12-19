@@ -87,6 +87,24 @@ export function gradientFor(id: string): string {
   return GRADIENTS[h % GRADIENTS.length]!;
 }
 
+const ANIMALS: Record<string, string> = {
+  panda: '🐼', heron: '🦩', fox: '🦊', owl: '🦉', otter: '🦦', lynx: '🐱', wolf: '🐺', bear: '🐻',
+  falcon: '🦅', eagle: '🦅', hawk: '🦅', tiger: '🐯', lion: '🦁', koala: '🐨', whale: '🐋',
+  dolphin: '🐬', finch: '🐦', raven: '🐦‍⬛', crane: '🦢', swan: '🦢', gecko: '🦎', lizard: '🦎',
+  rabbit: '🐰', hare: '🐰', deer: '🦌', moose: '🫎', seal: '🦭', shark: '🦈', octopus: '🐙',
+  crab: '🦀', frog: '🐸', turtle: '🐢', penguin: '🐧', badger: '🦡', beaver: '🦫', sloth: '🦥',
+  camel: '🐪', horse: '🐴', zebra: '🦓', gorilla: '🦍', monkey: '🐵', cat: '🐱', dog: '🐶',
+};
+const FALLBACK_EMOJI = ['🦄', '🐙', '🚀', '⚡', '🔮', '🛰️', '🧩', '🌵', '🍀', '🎯', '🪐', '🔥'];
+
+/** An emoji for a member: its animal when the name has one, else a stable pick from the id. */
+export function emojiFor(id: string, name: string): string {
+  for (const w of name.toLowerCase().split(/\s+/)) if (ANIMALS[w]) return ANIMALS[w]!;
+  let h = 0;
+  for (let i = 0; i < id.length; i++) h = (h * 31 + id.charCodeAt(i)) >>> 0;
+  return FALLBACK_EMOJI[h % FALLBACK_EMOJI.length]!;
+}
+
 export function initials(name: string): string {
   const words = name.trim().split(/\s+/).filter(Boolean);
   if (words.length === 0) return '?';
