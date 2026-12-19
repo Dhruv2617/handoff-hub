@@ -15,9 +15,9 @@ import { Bus, SSE_PING, sseFrame, type SseEvent } from './stream.js';
 import { RoomStore, StoreError, peerPublic, type AuthedPeer, type PeerRow } from './store.js';
 
 const MAX_WAIT_TIMEOUT = 600;
-const PRESENCE_INTERVAL_MS = 20_000;
+const PRESENCE_INTERVAL_MS = 60_000;
 const PING_INTERVAL_MS = 25_000;
-const ONLINE_WINDOW_SECONDS = 45;
+const ONLINE_WINDOW_SECONDS = 150;
 export const DIRECTORY_NAME = 'directory';
 
 export interface Reply {
@@ -73,7 +73,7 @@ export class Room extends DurableObject<Env> {
     return m;
   }
 
-  /** Stamp who is listening and tell room pages about changes (every ~20 s
+  /** Stamp who is listening and tell room pages about changes (every ~60 s
    * while anyone listens, like the Python relay's presence loop). */
   refreshPresence(): void {
     if (!this.store.isInitialized()) return;

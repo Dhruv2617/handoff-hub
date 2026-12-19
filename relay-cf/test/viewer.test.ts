@@ -290,10 +290,10 @@ describe('/api/state (the open dashboard)', () => {
         expect(peers.filter((p: any) => p.online).map((p: any) => p.id)).toEqual([d!.id]);
         expect(peers.find((p: any) => p.id === d!.id)).toMatchObject({ listening: 'channel', delivery: 'channel' });
       });
-      // The room stops reporting (e.g. it crashed): after the 45 s window they read offline.
+      // The room stops reporting (e.g. it crashed): after the 150 s window they read offline.
       await inDirectory((dir) => {
         const real = dir.now;
-        dir.now = () => real() + 46;
+        dir.now = () => real() + 151;
       });
       const stale = await inState(room.pairing_id);
       expect(stale.peers.some((p: any) => p.online)).toBe(false);

@@ -8,7 +8,7 @@ import { newPairCode, newUlid } from './ids.js';
 import { parsePairingCreate, parsePairingJoin } from './schema.js';
 import type { Room, Reply } from './room.js';
 
-const ONLINE_WINDOW_SECONDS = 45;
+const ONLINE_WINDOW_SECONDS = 150;
 const RETENTION_ALARM_MS = 3600_000;
 const PURGE_BATCH = 40; // stay under the free plan's 50 subrequests per invocation
 
@@ -184,7 +184,7 @@ export class Directory extends DurableObject<Env> {
     }));
     const peers = this.rows('SELECT * FROM peers ORDER BY rowid').map((p) => {
       // A member counts as online while its room reported them listening within
-      // the last ONLINE_WINDOW_SECONDS (rooms report every ~20 s while anyone listens).
+      // the last ONLINE_WINDOW_SECONDS (rooms report every ~60 s while anyone listens).
       const beat = hb.get(p.pairing_id);
       const online = p.listening !== null && beat !== undefined && t - beat < ONLINE_WINDOW_SECONDS;
       return {

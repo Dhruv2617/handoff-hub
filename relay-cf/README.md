@@ -56,8 +56,8 @@ RELAY_URL=http://127.0.0.1:8799 npm run test:e2e
 - Peer ids and tokens embed the room id (still opaque to clients).
 - Rate limiters are in memory per Durable Object and reset when it is evicted.
 - The per-IP pairing limiter lives in the Directory. Client IP: `cf-connecting-ip`, then `x-forwarded-for`.
-- Presence is alarm based (about 20s tick while anyone listens). The 90s hook grace is persisted so it survives eviction.
-- Dashboard `online` comes from a room heartbeat (45s window). The Directory is updated asynchronously, so it is eventually consistent.
+- Presence is alarm based (about 60s tick while anyone listens). The 90s hook grace is persisted so it survives eviction.
+- Dashboard `online` comes from a room heartbeat (150s window). The Directory is updated asynchronously, so it is eventually consistent.
 - SSE streams are capped at `HH_SSE_MAX_SECONDS`, because local `wrangler dev` did not surface client disconnects to the Worker (see below).
 - `wait` accepts only a real boolean (pydantic coerced strings).
 - Secret-scan regexes use JS semantics: `\b` and `\w` are ASCII only; `$` in multiline mode also matches U+2028/2029.

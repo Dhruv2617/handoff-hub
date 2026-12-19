@@ -37,7 +37,7 @@ export function useRoom(roomId: string, token: string, onMessageEvent: (e: Strea
     try {
       const s = await api.roomState(roomId, token);
       setState(s);
-      // Presence from the db (stamped every 20 s for listening members) is the
+      // Presence from the db (stamped every ~60 s for listening members) is the
       // fallback; the stream's roster is fresher while it is connected.
       if (connRef.current !== 'live') {
         const next: Record<string, Listening> = {};
