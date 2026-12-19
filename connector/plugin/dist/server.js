@@ -20968,14 +20968,7 @@ function normaliseState(parsed) {
 }
 function viewerUrl(relayUrl, pairingId, viewToken) {
   const override = process.env.HANDOFF_HUB_VIEWER_URL;
-  let base;
-  if (override) {
-    base = override.replace(/\/+$/, "");
-  } else {
-    const u = new URL(relayUrl);
-    u.port = "8788";
-    base = u.origin;
-  }
+  const base = override ? override.replace(/\/+$/, "") : new URL(relayUrl).origin;
   return `${base}/room/${encodeURIComponent(pairingId)}?as=${encodeURIComponent(viewToken)}`;
 }
 function readStateFile(file) {

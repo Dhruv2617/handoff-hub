@@ -6,23 +6,25 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 Handoff Hub lets Claude Code sessions (different repos, accounts, machines) exchange handoffs and questions through a small relay, inside shared **rooms** (any number of members, no fixed roles). Two halves that share **no code** and each implement the same wire contract independently:
 
-- `backend/` — Python relay server (FastAPI + SQLite, SSE for push). Package `hh_relay`.
-- `connector/` — TypeScript Claude Code plugin: MCP server + hooks. `connector/src/schema.ts` (zod) mirrors `backend/src/hh_relay/schema.py`. Change a wire type in one → change the other.
-- `frontend/` — room viewer served next to the relay. `view.py` serves the JSON API and the React app in `frontend/web/` (Vite + React 19 + Tailwind v4 + Motion, built to `frontend/web/dist/`, not committed; the Dockerfile builds it in a Node stage). Without a build it falls back to the plain `index.html`/`room.html`/`room-logic.js` pages.
-- `e2e/` — vitest suite that boots a real relay and two connectors (`e2e/test/two-peers.test.ts`).
+- `relay-cf/` — the relay: a Cloudflare Worker + Durable Objects in TypeScript (SQLite-backed, SSE for push). `src/room.ts` is the per-room Durable Object, `src/directory.ts` the singleton for pair codes and the dashboard list. It also serves the room viewer API (`/api/*`) and the built React app as static assets.
+- `connector/` — TypeScript Claude Code plugin: MCP server + hooks. `connector/src/schema.ts` (zod) mirrors `relay-cf/src/schema.ts`. Change a wire type in one → change the other.
+- `frontend/web/` — room viewer: React 19 + Vite + Tailwind v4 + Motion, built to `frontend/web/dist/` (not committed) and served by the Worker as static assets.
+- `relay-cf/e2e/` — vitest suite that drives two real connectors against a running relay (`RELAY_URL`).
 
 ## Commands
 
 ```bash
-make install            # uv sync (backend) + npm install (connector)
-make test               # backend pytest + connector vitest (not e2e, not frontend)
-make dev                # relay + connector together (logs in ./logs)
-make ui                 # build frontend/web, then python3 frontend/view.py
-make web-dev            # vite dev server on :5173, proxies /api to make ui
+make install            # npm install (connector, relay-cf)
+make test               # relay-cf vitest + connector vitest (not e2e, not frontend)
+make dev                # wrangler dev (relay) + connector together (logs in ./logs)
+make web                # build frontend/web into dist (the Worker serves it)
+make web-dev            # vite dev server on :5173, proxies /api to wrangler dev on :8787
 
-# backend (cd backend)
-uv run handoff-hub-relay                 # PORT=8787, HH_DB_PATH=./relay.db
-uv run pytest -q tests/test_store.py::test_name   # single test
+# relay (cd relay-cf)
+npm test                                 # vitest in the Workers runtime
+npx vitest run test/api.test.ts -t "name"   # single test
+npx wrangler dev --port 8787             # local relay (needs .dev.vars with HH_ADMIN_TOKEN)
+npx wrangler deploy                      # deploy (you run it; needs `wrangler login`)
 
 # connector (cd connector)
 npm test                                 # vitest run
@@ -30,19 +32,18 @@ npx vitest run test/state.test.ts -t "name"       # single test
 npm run build                            # tsc
 npm run build:plugin                     # esbuild bundle -> plugin/dist/
 
-# e2e (cd e2e)
-npm test
+# e2e (relay running, e.g. wrangler dev)
+cd relay-cf && RELAY_URL=http://127.0.0.1:8787 npm run test:e2e
 
 # viewer
-node --test frontend/room-logic.test.mjs   # plain pages
 cd frontend/web && npm test && npm run build # React app (vitest, tsc, vite)
 ```
 
-Backend env vars (`PORT`, `HH_DB_PATH`, `HH_RATE_PER_HOUR`, `HH_ADMIN_TOKEN`, `HH_RELAY_URL`, `HH_PUBLIC_RELAY_URL`, `HH_VIEW_PORT`) are documented in `backend/README.md`. The plugin defaults to the shared relay `https://handoff-hub-relay.dhruvanand2617.workers.dev`; override with `HANDOFF_HUB_RELAY_URL`.
+Relay config (`HH_ADMIN_TOKEN` secret, `HH_RATE_PER_HOUR`, `HH_PAIR_RATE_PER_HOUR`, `HH_RETENTION_DAYS`, `HH_SSE_MAX_SECONDS`, `HH_PUBLIC_RELAY_URL`) is documented in `relay-cf/README.md`. The plugin defaults to the shared relay `https://handoff-hub-relay.dhruvanand2617.workers.dev`; override with `HANDOFF_HUB_RELAY_URL`.
 
 ## Architecture
 
-**Relay** (`backend/src/hh_relay/`): `app.py` routes; `store.py` holds all room/member/message logic over SQLite (`db.py`); `stream.py` manages per-member and per-room SSE subscribers (`Last-Event-ID` resume); `guards.py` has the per-sender rate limiter and secret scanning (`find_secrets`) of outbound messages. Admin routes (delete room, exclude member) are gated by `HH_ADMIN_TOKEN` and only reached via the viewer process, never the browser.
+**Relay** (`relay-cf/src/`): `index.ts` is the Worker entry and routes. Each room is one SQLite-backed `Room` Durable Object (`room.ts`, with `store.ts`, `stream.ts`): members, messages, questions, SSE subscribers (`Last-Event-ID` resume), long-poll waiters, presence. `directory.ts` holds pair codes, the dashboard room list, the per-IP pairing limit and the retention sweep. `guards.ts` has the per-sender rate limiter and secret scanning (`find_secrets`) of outbound messages. Admin routes (delete room, exclude member) are gated by the `HH_ADMIN_TOKEN` secret. Free-plan limits (Durable Object duration, 100k requests/day) are listed in `relay-cf/README.md`.
 
 **Connector** (`connector/src/`): `server.ts` builds the `handoff-hub` MCP server and starts/restarts the channel loop as pairing state changes. `tools.ts` defines the MCP tools (`pair_create`, `ask`, `reply`, `send_handoff`, ...). `channel.ts` consumes `RelayClient.stream()` (`relay-client.ts`), dedupes by `lastSeenSeq`, and pushes formatted notifications (`format.ts`). `state.ts` persists per-session state and takes the lock.
 

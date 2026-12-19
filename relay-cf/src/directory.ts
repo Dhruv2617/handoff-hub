@@ -8,11 +8,11 @@ import { newPairCode, newUlid } from './ids.js';
 import { parsePairingCreate, parsePairingJoin } from './schema.js';
 import type { Room, Reply } from './room.js';
 
-export const ONLINE_WINDOW_SECONDS = 45;
+const ONLINE_WINDOW_SECONDS = 45;
 const RETENTION_ALARM_MS = 3600_000;
 const PURGE_BATCH = 40; // stay under the free plan's 50 subrequests per invocation
 
-export interface PeerSnapshot {
+interface PeerSnapshot {
   id: string;
   name: string;
   role: string;

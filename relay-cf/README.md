@@ -1,16 +1,16 @@
 # relay-cf: Handoff Hub relay on Cloudflare Workers
 
-TypeScript port of the Python relay (`backend/src/hh_relay`) and the viewer API
-(`frontend/view.py`). It speaks the same wire contract, so the existing plugin
-works unchanged: set `HANDOFF_HUB_RELAY_URL` to the Worker URL.
+The relay and the room viewer API, as a Worker plus Durable Objects. The plugin
+defaults to the shared deployment; to use another, set `HANDOFF_HUB_RELAY_URL`
+to the Worker URL.
 
 ## Layout
 
 - `src/index.ts` Worker entry: relay routes, viewer routes (`/api/*`), admin routes, static viewer via assets.
 - `src/room.ts` `Room` Durable Object (SQLite): one per room. Members, messages, questions, SSE, long-poll, presence.
 - `src/directory.ts` `Directory` singleton DO: pair code lookup, room listing for the dashboard, per-IP pairing limit, hourly retention sweep.
-- `src/store.ts`, `guards.ts`, `ids.ts`, `schema.ts`, `stream.ts`, `http.ts`: ports of the Python modules.
-- `test/` vitest (workers pool). `e2e/two-peers.cf.test.ts` is the repo e2e pointed at a running relay.
+- `src/store.ts`, `guards.ts`, `ids.ts`, `schema.ts`, `stream.ts`, `http.ts`: the relay's store, guards, ids, schema, stream and HTTP helpers.
+- `test/` vitest (workers pool). `e2e/two-peers.cf.test.ts` drives two real connectors against a running relay.
 
 Peer tokens and peer ids embed the room id, so the Worker routes to the right
 Room DO without a lookup. Only pair codes need the Directory.
@@ -51,11 +51,11 @@ npx wrangler dev --port 8799               # needs .dev.vars with HH_ADMIN_TOKEN
 RELAY_URL=http://127.0.0.1:8799 npm run test:e2e
 ```
 
-## Differences from the Python relay
+## Design notes (differences from the retired Python relay)
 
 - Peer ids and tokens embed the room id (still opaque to clients).
 - Rate limiters are in memory per Durable Object and reset when it is evicted.
-- The per-IP pairing limiter lives in the Directory. Client IP: `cf-connecting-ip`, then `x-fly-client-ip`, then `x-forwarded-for`.
+- The per-IP pairing limiter lives in the Directory. Client IP: `cf-connecting-ip`, then `x-forwarded-for`.
 - Presence is alarm based (about 20s tick while anyone listens). The 90s hook grace is persisted so it survives eviction.
 - Dashboard `online` comes from a room heartbeat (45s window). The Directory is updated asynchronously, so it is eventually consistent.
 - SSE streams are capped at `HH_SSE_MAX_SECONDS`, because local `wrangler dev` did not surface client disconnects to the Worker (see below).
@@ -65,7 +65,7 @@ RELAY_URL=http://127.0.0.1:8799 npm run test:e2e
 - Unknown `/assets/*` returns the SPA HTML with 200, not 404.
 - Static asset cache headers are Cloudflare defaults (no `immutable`). Only HTML gets `no-store`.
 - Retention: the hourly Directory alarm purges stale rooms (batch of 40 per sweep).
-- Security note: `/api/admin/*` (delete room, exclude member) is open, exactly like `view.py`, because the viewer is the admin UI. It returns 503 if `HH_ADMIN_TOKEN` is unset. Do not expose it more widely than you accept for the Python viewer; consider Cloudflare Access in front of `/api/admin/*`.
+- Security note: `/api/admin/*` (delete room, exclude member) is open (no operator login, by design), because the viewer is the admin UI. It returns 503 if `HH_ADMIN_TOKEN` is unset. Do not expose it more widely than you accept for the Python viewer; consider Cloudflare Access in front of `/api/admin/*`.
 
 ## Free plan limits that can bite
 

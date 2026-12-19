@@ -96,7 +96,7 @@ describe('startChannel', () => {
   }
 
   function reply(questionId: string): Message {
-    // Matches the real backend shape (backend/src/hh_relay/schema.py's
+    // Matches the real backend shape (relay-cf/src/schema.ts's
     // Message / store.py's reply-construction): a reply's own question_id is
     // always null, and in_reply_to carries the id of the question it answers.
     return m({ type: 'reply', question_id: null, in_reply_to: questionId });

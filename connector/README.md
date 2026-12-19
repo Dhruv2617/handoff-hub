@@ -2,13 +2,13 @@
 
 TypeScript side of Handoff Hub: an MCP server and supporting client/state
 modules that let a Claude Code session exchange handoffs and questions with
-other sessions in the same room through the relay (see `../backend`).
+other sessions in the same room through the relay (see `../relay-cf`).
 
 ## Rooms
 
 `/pair` creates a room and returns a reusable code (never expires) plus your own
 **room page URL** (`<viewer>/room/<pairing_id>?as=<view_token>`, viewer origin
-= relay host on port 8788, override with `HANDOFF_HUB_VIEWER_URL`). Other
+= the relay's own origin, override with `HANDOFF_HUB_VIEWER_URL`). Other
 sessions join with `/pair <code>` and get their own URL. Any number of
 sessions can share a room; roles are free-form labels. Send tools
 (`send_handoff`, `ask`, `send_update`, `mark_done`) take an optional `to`
@@ -227,8 +227,7 @@ done by an automated agent in this environment, and the results below have
 operator should run through and fill in; none of it has been executed yet:
 
 1. **NOT VERIFIED** — requires a human running two real Claude Code sessions
-   against a live backend relay; see steps above. (`cd backend && uv run
-   handoff-hub-relay` starts the relay.)
+   against a live relay; see steps above. (`make relay` starts one locally.)
 2. **NOT VERIFIED** — requires a human running two real Claude Code sessions
    against a live backend relay; see steps above. (Terminal A: launch Claude
    Code with the dev-channel flag the current docs require — record the

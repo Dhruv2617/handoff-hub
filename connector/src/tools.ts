@@ -649,7 +649,7 @@ export function buildTools(deps: ToolDeps): Tool[] {
         const state = s as SessionState;
         const qs = await deps.client().questions(state.featureId);
         // The relay's GET /v1/questions returns every question for the
-        // feature regardless of status (backend/src/hh_relay/store.py's
+        // feature regardless of status (relay-cf/src/store.ts's
         // Store.questions does no status filtering), so this tool -- unlike
         // the relay route -- must filter to 'open' itself; otherwise it
         // never reports "No open questions." once anything has ever been

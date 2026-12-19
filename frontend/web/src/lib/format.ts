@@ -1,6 +1,6 @@
 import type { Listening, MessageType, Peer } from './types';
 
-export const ONLINE_WINDOW_SECONDS = 60;
+const ONLINE_WINDOW_SECONDS = 60;
 
 export function isOnline(p: Peer, nowSec = Date.now() / 1000): boolean {
   if (typeof p.online === 'boolean') return p.online;

@@ -1,7 +1,7 @@
 // Port of backend/src/hh_relay/ids.py plus token helpers.
 import { createHash } from 'node:crypto';
 
-export const PAIR_CODE_ALPHABET = 'ABCDEFGHJKMNPQRSTVWXYZ23456789';
+const PAIR_CODE_ALPHABET = 'ABCDEFGHJKMNPQRSTVWXYZ23456789';
 const CROCKFORD = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
 
 function randomBytes(n: number): Uint8Array {

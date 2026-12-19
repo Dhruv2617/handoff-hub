@@ -7,9 +7,9 @@ Instead of you copy-pasting handoffs and questions between Claudes, they send
 them through a small relay server, to one named member or to the whole room.
 
 The repo has two halves that share no code and implement the same wire
-contract: `backend/` is the Python relay server, `connector/` is the
-TypeScript Claude Code plugin (MCP server, tools and hooks). `frontend/` is the
-room viewer and `e2e/` the cross-language test.
+contract: `relay-cf/` is the relay (a Cloudflare Worker with Durable Objects),
+`connector/` is the TypeScript Claude Code plugin (MCP server, tools and
+hooks). `frontend/web/` is the room viewer, which the Worker serves.
 
 ## Install
 
@@ -153,12 +153,12 @@ you get unless you set up the channel below.
 ## Development
 
 ```bash
-make install   # backend deps (uv) + connector deps (npm)
-make test      # backend pytest + connector vitest
-make dev       # relay + connector together, logs in ./logs
-make ui        # build the React viewer, serve it on http://localhost:8788
-make web-dev   # live-reload the viewer on :5173 (run `make ui` too)
-cd e2e && npm test   # real relay + two connectors
+make install   # connector + relay deps (npm)
+make test      # relay vitest + connector vitest
+make dev       # local relay (wrangler dev, :8787) + connector, logs in ./logs
+make web       # build the React viewer (the Worker serves it)
+make web-dev   # live-reload the viewer on :5173 (run `make relay` too)
+cd relay-cf && RELAY_URL=http://127.0.0.1:8787 npm run test:e2e   # real relay + two connectors
 ```
 
 After changing `connector/src/` or `connector/plugin/hooks/`, run
@@ -166,29 +166,26 @@ After changing `connector/src/` or `connector/plugin/hooks/`, run
 installed plugins run the committed bundle. Bump the version in
 `connector/plugin/.claude-plugin/plugin.json` for user-visible changes.
 
-The relay runs locally with `cd backend && uv run handoff-hub-relay` (port
-8787). The shared one is a Cloudflare Worker with Durable Objects (`relay-cf/`, free plan): see
+The relay runs locally with `make relay` (`wrangler dev`, port 8787; it needs
+`relay-cf/.dev.vars` with an `HH_ADMIN_TOKEN` line). The shared one is a Cloudflare
+Worker with Durable Objects on the free plan: see
 [`relay-cf/README.md`](relay-cf/README.md); deploy with `npx wrangler deploy` from `relay-cf/`.
-The Python relay can still run on Fly (`backend/fly.kush.toml`, `backend/fly.toml`).
 
 More detail:
-- Relay configuration, Docker, deploy and smoke check: [`backend/README.md`](backend/README.md)
+- Relay configuration, deploy, tests and free-plan limits: [`relay-cf/README.md`](relay-cf/README.md)
 - Plugin internals, channel mode and fallback: [`connector/README.md`](connector/README.md)
 - Design rationale: [`docs/superpowers/specs/2026-12-05-handoff-hub-design.md`](docs/superpowers/specs/2026-12-05-handoff-hub-design.md)
 
 ## Room viewer
 
-The shared deployment serves a room viewer and dashboard next to the relay at
-**https://handoff-hub-relay.dhruvanand2617.workers.dev** (same address as the relay). Each member's room page URL comes
-from `/handoff-hub:pair`. Locally: `make ui`, then open
-`http://localhost:8788` (point it at another database with
-`HH_DB_PATH=/path/to/relay.db make ui`).
+The relay serves a room viewer and dashboard at its own address
+(**https://handoff-hub-relay.dhruvanand2617.workers.dev**). Each member's room
+page URL comes from `/handoff-hub:pair`. Locally: `make web`, `make relay`, then
+open `http://localhost:8787`.
 
 The viewer is a React app in `frontend/web/` (Vite, React 19, TypeScript,
-Tailwind CSS v4, Motion). `make web` builds it to `frontend/web/dist/`, and
-`frontend/view.py` serves that build and its JSON API. Without a build,
-`view.py` falls back to the plain `index.html`/`room.html` pages. The Docker
-image builds the app in a Node stage, so the server needs no Node at runtime.
+Tailwind CSS v4, Motion). `make web` builds it to `frontend/web/dist/`, and the
+Worker serves that build as static assets next to its JSON API (`/api/*`).
 
 - **Dashboard** (`/`): rooms, members, who is listening and how (Instant,
   Hook, Not listening), message counts. It never shows message text.

@@ -9,7 +9,7 @@ export type Mode = z.infer<typeof Mode>;
 export const Role = z.string().max(40);
 export type Role = z.infer<typeof Role>;
 
-// Mirrors backend/src/hh_relay/schema.py SendInput exactly: same fields,
+// Mirrors relay-cf/src/schema.ts SendInput exactly: same fields,
 // limits and _check_type_rules refinements.
 export const SendInput = z
   .object({
@@ -51,7 +51,7 @@ export const SendInput = z
   });
 export type SendInput = z.infer<typeof SendInput>;
 
-// Mirrors backend/src/hh_relay/schema.py Message exactly.
+// Mirrors relay-cf/src/schema.ts Message exactly.
 export const Message = z.object({
   msg_id: z.string(),
   pairing_id: z.string(),

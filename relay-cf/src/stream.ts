@@ -3,7 +3,7 @@
 // no locking, exactly like the Python original on its one event loop.
 
 export const ROOM_QUEUE_MAX = 1000;
-export const WAIT_GRACE_SECONDS = 90;
+const WAIT_GRACE_SECONDS = 90;
 
 export interface SseEvent {
   event: string;

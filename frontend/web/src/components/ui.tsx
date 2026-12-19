@@ -3,7 +3,7 @@ import { CircleOff, RefreshCw, Zap } from 'lucide-react';
 import { LISTEN_INFO, gradientFor, initials, typeStyle } from '../lib/format';
 import type { Listening } from '../lib/types';
 
-export function Logo({ size = 28 }: { size?: number }) {
+function Logo({ size = 28 }: { size?: number }) {
   return (
     <svg width={size} height={size} viewBox="0 0 32 32" aria-hidden>
       <defs>

@@ -4,8 +4,8 @@
 import { hashToken, newPeerId, newPeerToken, newUlid, prefixFor, questionId, tokenUrlsafe } from './ids.js';
 import { BROADCAST, type Message, type Mode, type SendInput } from './schema.js';
 
-export const PAIR_CODE_TTL_SECONDS = 86400;
-export const CLOSED_MARK = '__closed__'; // sentinel in features.done_by: feature finished
+const PAIR_CODE_TTL_SECONDS = 86400;
+const CLOSED_MARK = '__closed__'; // sentinel in features.done_by: feature finished
 
 export class StoreError extends Error {
   constructor(public code: string) {
@@ -123,7 +123,7 @@ const TABLES = ['messages', 'questions', 'features', 'peers', 'room'];
 
 /** Python-style isoformat of a UTC timestamp: no fraction when whole seconds,
  * else microseconds, always "+00:00" (e.g. 2026-01-02T03:04:05.123000+00:00). */
-export function isoOf(seconds: number): string {
+function isoOf(seconds: number): string {
   const ms = Math.round(seconds * 1000);
   const iso = new Date(ms).toISOString(); // 2026-01-02T03:04:05.123Z
   const [head, frac] = iso.slice(0, -1).split('.');

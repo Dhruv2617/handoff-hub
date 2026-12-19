@@ -4,7 +4,7 @@
 // Differences from Python's re: JS word boundaries and \w are ASCII-only (Python's
 // are Unicode-aware), and `$` under the m flag also matches before the Unicode
 // line separators U+2028 and U+2029.
-export const SECRET_PATTERNS: Array<[string, RegExp]> = [
+const SECRET_PATTERNS: Array<[string, RegExp]> = [
   ['aws_key', /AKIA[0-9A-Z]{16}/],
   ['private_key', /-----BEGIN [A-Z ]*PRIVATE KEY-----/],
   ['openai_style', /(?<![A-Za-z0-9_-])sk-[A-Za-z0-9_-]{20,}/],

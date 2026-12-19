@@ -54,14 +54,14 @@ describe('loadState legacy partner', () => {
 });
 
 describe('viewerUrl', () => {
-  test('viewerUrl derives :8788 for https relay', () => {
-    expect(viewerUrl('https://handoff-hub-relay.fly.dev', 'PA', 'tok')).toBe(
-      'https://handoff-hub-relay.fly.dev:8788/room/PA?as=tok'
+  test('viewerUrl uses the relay origin for an https relay', () => {
+    expect(viewerUrl('https://handoff-hub-relay.example.workers.dev', 'PA', 'tok')).toBe(
+      'https://handoff-hub-relay.example.workers.dev/room/PA?as=tok'
     );
   });
 
-  test('viewerUrl derives http://localhost:8788 for local relay', () => {
-    expect(viewerUrl('http://localhost:8787', 'PA', 'tok')).toBe('http://localhost:8788/room/PA?as=tok');
+  test('viewerUrl uses the relay origin for a local relay', () => {
+    expect(viewerUrl('http://localhost:8787', 'PA', 'tok')).toBe('http://localhost:8787/room/PA?as=tok');
   });
 
   test('viewerUrl honours HANDOFF_HUB_VIEWER_URL', () => {
@@ -70,6 +70,6 @@ describe('viewerUrl', () => {
   });
 
   test('viewerUrl output is <base>/room/<id>?as=<token>', () => {
-    expect(viewerUrl('https://r.example', 'a b', 'x/y')).toBe('https://r.example:8788/room/a%20b?as=x%2Fy');
+    expect(viewerUrl('https://r.example', 'a b', 'x/y')).toBe('https://r.example/room/a%20b?as=x%2Fy');
   });
 });

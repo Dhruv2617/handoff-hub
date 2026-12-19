@@ -109,13 +109,11 @@ export function bearerToken(request: Request): string | null {
 }
 
 /** The client address used for the per-IP pairing limiter. Cloudflare's own
- * header cannot be forged by the client; the others are kept for local use and
- * parity with the Python relay (x-fly-client-ip, x-forwarded-for). */
+ * header cannot be forged by the client; x-forwarded-for is a fallback for
+ * local use. */
 export function clientIp(request: Request): string {
   const cf = request.headers.get('cf-connecting-ip');
   if (cf) return cf.trim();
-  const fly = request.headers.get('x-fly-client-ip');
-  if (fly) return fly.trim();
   const fwd = request.headers.get('x-forwarded-for');
   if (fwd) return fwd.split(',')[0]!.trim();
   return 'unknown';

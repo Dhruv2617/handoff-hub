@@ -268,18 +268,12 @@ function normaliseState(parsed: Record<string, unknown>): SessionState {
 
 /**
  * The room page URL for one member: the viewer origin (HANDOFF_HUB_VIEWER_URL
- * if set, else the relay's origin on port 8788) + /room/<pairing>?as=<token>.
+ * if set, else the relay's own origin: the Worker serves the viewer next to
+ * the API) + /room/<pairing>?as=<token>.
  */
 export function viewerUrl(relayUrl: string, pairingId: string, viewToken: string): string {
   const override = process.env.HANDOFF_HUB_VIEWER_URL;
-  let base: string;
-  if (override) {
-    base = override.replace(/\/+$/, '');
-  } else {
-    const u = new URL(relayUrl);
-    u.port = '8788';
-    base = u.origin;
-  }
+  const base = override ? override.replace(/\/+$/, '') : new URL(relayUrl).origin;
   return `${base}/room/${encodeURIComponent(pairingId)}?as=${encodeURIComponent(viewToken)}`;
 }
 

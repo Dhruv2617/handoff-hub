@@ -486,7 +486,7 @@ describe('rate limits', () => {
     expect(rej.status).toBe(429);
   });
 
-  it('the pairing limit is per client IP (cf-connecting-ip, x-fly-client-ip, x-forwarded-for)', async () => {
+  it('the pairing limit is per client IP (cf-connecting-ip, x-forwarded-for)', async () => {
     await inDirectory((d) => {
       d.pairLimiter = new RateLimiter(2, () => d.now());
     });
@@ -500,11 +500,10 @@ describe('rate limits', () => {
       expect(limited.json).toHaveProperty('retry_after');
       const join = await post('/v1/pairings/join', { json: { code: 'AAAA-BBBB', name: 'A', role: 'x' } });
       expect(join.status).toBe(429);
-      expect((await post('/v1/pairings', { json: b, headers: { 'x-fly-client-ip': '9.9.9.9' } })).status).toBe(201);
       expect((await post('/v1/pairings', { json: b, headers: { 'x-forwarded-for': '8.8.8.8, 1.1.1.1' } })).status).toBe(201);
       expect((await post('/v1/pairings', { json: b, headers: { 'cf-connecting-ip': '7.7.7.7', 'x-forwarded-for': '8.8.8.8' } })).status).toBe(201);
       // A malformed body is rejected before it can burn the limiter.
-      expect((await post('/v1/pairings', { json: { name: 'A' }, headers: { 'x-fly-client-ip': '5.5.5.5' } })).status).toBe(400);
+      expect((await post('/v1/pairings', { json: { name: 'A' }, headers: { 'x-forwarded-for': '5.5.5.5' } })).status).toBe(400);
     } finally {
       await inDirectory((d) => {
         d.pairLimiter = new RateLimiter(100000, () => d.now());

@@ -14,10 +14,10 @@ import {
 import { Bus, SSE_PING, sseFrame, type SseEvent } from './stream.js';
 import { RoomStore, StoreError, peerPublic, type AuthedPeer, type PeerRow } from './store.js';
 
-export const MAX_WAIT_TIMEOUT = 600;
-export const PRESENCE_INTERVAL_MS = 20_000;
-export const PING_INTERVAL_MS = 25_000;
-export const ONLINE_WINDOW_SECONDS = 45;
+const MAX_WAIT_TIMEOUT = 600;
+const PRESENCE_INTERVAL_MS = 20_000;
+const PING_INTERVAL_MS = 25_000;
+const ONLINE_WINDOW_SECONDS = 45;
 export const DIRECTORY_NAME = 'directory';
 
 export interface Reply {

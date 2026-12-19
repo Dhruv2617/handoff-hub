@@ -2,8 +2,8 @@
 // in app.py. Mirrors connector/src/schema.ts. Any failure maps to the relay's
 // {"error": "schema_invalid"} 400.
 
-export const MESSAGE_TYPES = ['handoff', 'question', 'reply', 'update', 'done', 'rejected'] as const;
-export type MessageType = (typeof MESSAGE_TYPES)[number];
+const MESSAGE_TYPES = ['handoff', 'question', 'reply', 'update', 'done', 'rejected'] as const;
+type MessageType = (typeof MESSAGE_TYPES)[number];
 export type Mode = 'manual' | 'auto';
 export const BROADCAST = '*';
 export const MAX_TEXT_LENGTH = 32000;
