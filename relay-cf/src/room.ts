@@ -551,7 +551,7 @@ export class Room extends DurableObject<Env> {
   viewerWhoami(viewToken: string): Reply {
     const peer = this.viewerPeer(viewToken);
     if (!peer) return { status: 403, body: { error: 'bad_view_token' } };
-    return { status: 200, body: { peer_id: peer.id, name: peer.name, mode: peer.mode ?? 'manual' } };
+    return { status: 200, body: { peer_id: peer.id, name: peer.name, mode: peer.mode ?? 'manual', send_to: this.store.getSendLock(peer.id) } };
   }
 
   viewerState(viewToken: string): Reply {
@@ -580,7 +580,22 @@ export class Room extends DurableObject<Env> {
     };
     const to = payload.to;
     if (to && to !== '*') body.to = to;
-    return this.handle(() => ({ status: 201, body: this.doSend(peer, body) }));
+    return this.handle(() => ({ status: 201, body: this.doSend(peer, body, false) }));
+  }
+
+  /** The room page limits where this member's agent may send (null = anyone). */
+  viewerSendTo(viewToken: string, payload: Record<string, unknown>, adminEnabled: boolean): Reply {
+    const peer = this.viewerPeer(viewToken);
+    if (!peer) return { status: 403, body: { error: 'bad_view_token' } };
+    if (!adminEnabled) return { status: 503, body: { error: 'admin_disabled' } };
+    const to = payload.to;
+    if (to === null || to === undefined || to === '*') {
+      this.store.setSendLock(peer.id, null);
+      return { status: 200, body: { send_to: null } };
+    }
+    if (typeof to !== 'string' || to === peer.id || !this.store.peerById(to)) return { status: 400, body: { error: 'bad_recipient' } };
+    this.store.setSendLock(peer.id, to);
+    return { status: 200, body: { send_to: to } };
   }
 
   viewerMode(viewToken: string, payload: Record<string, unknown>, adminEnabled: boolean): Reply {
@@ -729,7 +744,7 @@ export class Room extends DurableObject<Env> {
       const peer = this.store.isInitialized() ? this.store.peerById(decodeURIComponent(m[2]!)) : undefined;
       if (!peer) throw fail(404, 'peer_not_found');
       const raw = await readJsonObject(request);
-      return json(201, this.doSend(peer, raw));
+      return json(201, this.doSend(peer, raw, false));
     }
     if ((m = /^\/v1\/rooms\/([^/]+)\/peers\/([^/]+)\/mode$/.exec(path)) && method === 'PUT') {
       const body = parseMode(await readJson(request));
@@ -746,7 +761,7 @@ export class Room extends DurableObject<Env> {
 
   // --- routes ---------------------------------------------------------------
 
-  private doSend(peer: PeerRow, raw: Record<string, unknown>): Message {
+  private doSend(peer: PeerRow, raw: Record<string, unknown>, enforceLock = true): Message {
     // Order: rate limit -> size -> secrets -> schema -> store call.
     const [ok, retryAfter] = this.rateLimiter.hit(peer.id);
     if (!ok) throw fail(429, 'rate_limited', { retry_after: retryAfter });
@@ -772,6 +787,17 @@ export class Room extends DurableObject<Env> {
       throw fail(400, 'schema_invalid');
     }
     const input = parsed.value;
+    // The room page can limit a member to one recipient. That wins over what the
+    // agent asks for: no recipient means that member, another one is refused.
+    // (The page's own sends are the user's explicit choice and skip this.)
+    const lock = enforceLock ? this.store.getSendLock(peer.id) : null;
+    if (lock !== null) {
+      if (input.to === null && input.type !== 'reply') input.to = lock;
+      else if (input.to !== null && input.to !== lock) {
+        this.rateLimiter.refund(peer.id);
+        throw fail(403, 'send_locked', { allowed_to: lock });
+      }
+    }
     const isDuplicate = this.store.peekDuplicate(peer.id, input.client_msg_id) !== undefined;
     if (isDuplicate) this.rateLimiter.refund(peer.id); // idempotent retry: not charged again
 

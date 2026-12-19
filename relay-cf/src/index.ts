@@ -150,7 +150,7 @@ async function viewer(request: Request, env: Env, url: URL): Promise<Response | 
     }
     return reply(who, h);
   }
-  if ((m = /^\/api\/room\/([^/]+)\/(send|mode)$/.exec(path)) && method === 'POST') {
+  if ((m = /^\/api\/room\/([^/]+)\/(send|mode|sendto)$/.exec(path)) && method === 'POST') {
     if (!ID_RE.test(m[1]!)) return json(400, { error: 'bad_id' }, h);
     const declared = request.headers.get('content-length');
     if (declared !== null && !/^\d+$/.test(declared)) return json(400, { error: 'bad_content_length' }, h);
@@ -171,7 +171,13 @@ async function viewer(request: Request, env: Env, url: URL): Promise<Response | 
     if (!isUlid(m[1]!) || !as) return json(403, { error: 'bad_view_token' }, h);
     const stub = room(env, m[1]!);
     const adminEnabled = !!env.HH_ADMIN_TOKEN;
-    return reply(m[2] === 'mode' ? await stub.viewerMode(as, body, adminEnabled) : await stub.viewerSend(as, body, adminEnabled), h);
+    const out =
+      m[2] === 'mode'
+        ? await stub.viewerMode(as, body, adminEnabled)
+        : m[2] === 'sendto'
+          ? await stub.viewerSendTo(as, body, adminEnabled)
+          : await stub.viewerSend(as, body, adminEnabled);
+    return reply(out, h);
   }
   if ((m = /^\/api\/admin\/(pairings|peers)\/([^/]+)$/.exec(path)) && method === 'DELETE') {
     // Open by the operator's choice, as in view.py: the viewer forwards to the

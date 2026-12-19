@@ -113,6 +113,12 @@ const SCHEMA = [
      done_by TEXT NOT NULL DEFAULT '[]',
      PRIMARY KEY(pairing_id, feature_id)
    )`,
+  // Recipient a member is limited to, set from the room page. A separate table
+  // (not a peers column) so rooms created before it existed pick it up.
+  `CREATE TABLE IF NOT EXISTS send_lock (
+     peer_id TEXT PRIMARY KEY,
+     to_peer TEXT NOT NULL
+   )`,
   'CREATE INDEX IF NOT EXISTS idx_peers_token_hash ON peers(token_hash)',
   'CREATE INDEX IF NOT EXISTS idx_peers_view_token_hash ON peers(view_token_hash)',
   'CREATE INDEX IF NOT EXISTS idx_messages_pairing_seq ON messages(pairing_id, seq)',
@@ -306,6 +312,19 @@ export class RoomStore {
 
   roomMeta(): { id: string; status: string; created_at: number; message_count: number; last_activity: string | null; last_activity_ts: number | null } | undefined {
     return this.get('SELECT * FROM room') as any;
+  }
+
+  /** The member this peer may send to, or null when it may send to anyone. */
+  getSendLock(peerId: string): string | null {
+    const r = this.get<{ to_peer: string }>('SELECT to_peer FROM send_lock WHERE peer_id = ?', peerId);
+    if (!r) return null;
+    // A lock on a member who has left no longer limits anything.
+    return this.peerById(r.to_peer) ? r.to_peer : null;
+  }
+
+  setSendLock(peerId: string, toPeer: string | null): void {
+    if (toPeer === null) this.run('DELETE FROM send_lock WHERE peer_id = ?', peerId);
+    else this.run('INSERT OR REPLACE INTO send_lock (peer_id, to_peer) VALUES (?, ?)', peerId, toPeer);
   }
 
   setMode(peerId: string, mode: Mode): void {

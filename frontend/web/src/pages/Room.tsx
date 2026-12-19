@@ -166,6 +166,7 @@ export default function Room({ roomId }: { roomId: string }) {
               token={token}
               peers={peers}
               meId={me?.peer_id}
+              serverTo={me ? (me.send_to ?? '*') : undefined}
               disabled={locked || !me}
               onSent={refresh}
             />

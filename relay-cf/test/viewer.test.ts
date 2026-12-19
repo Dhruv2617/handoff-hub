@@ -23,7 +23,7 @@ describe('/api/room/:id/whoami', () => {
     const ok = await get(`/api/room/${room.pairing_id}/whoami`, { headers: vt(d!.view) });
     expect(ok.status).toBe(200);
     // The page owner also gets the room's pair code, to invite others.
-    expect(ok.json).toEqual({ peer_id: d!.id, name: 'Dhruv', mode: 'manual', code: room.code });
+    expect(ok.json).toEqual({ peer_id: d!.id, name: 'Dhruv', mode: 'manual', code: room.code, send_to: null });
     // legacy ?as= query works too
     expect((await get(`/api/room/${room.pairing_id}/whoami?as=${d!.view}`)).status).toBe(200);
     const bad = await get(`/api/room/${room.pairing_id}/whoami`, { headers: vt(other.peers[0]!.view) });
@@ -321,5 +321,46 @@ describe('not the API', () => {
     const r = await get('/api/nope');
     expect(r.status).toBe(404);
     expect(r.headers.get('content-type')).toContain('application/json');
+  });
+});
+
+describe('/api/room/:id/sendto (recipient lock)', () => {
+  const lock = (room: Awaited<ReturnType<typeof makeRoom>>, to: string | null) =>
+    post(`/api/room/${room.pairing_id}/sendto`, { headers: vt(room.peers[0]!.view), json: { to } });
+
+  it("limits the member's agent to the chosen recipient", async () => {
+    const room = await makeRoom(['A', 'B', 'C']);
+    const [a, b, c] = room.peers;
+    expect((await lock(room, b!.id)).json).toEqual({ send_to: b!.id });
+    expect((await get(`/api/room/${room.pairing_id}/whoami`, { headers: vt(a!.view) })).json.send_to).toBe(b!.id);
+    // no recipient asked for -> goes to the locked member only
+    const ok = await sendMsg(a!.token);
+    expect(ok.status).toBe(201);
+    expect(ok.json.to_peer).toBe(b!.id);
+    // everyone or someone else is refused
+    const all = await sendMsg(a!.token, { to: '*' });
+    expect(all.status).toBe(403);
+    expect(all.json.error).toBe('send_locked');
+    expect((await sendMsg(a!.token, { to: c!.id })).status).toBe(403);
+    expect((await sendMsg(a!.token, { to: b!.id })).status).toBe(201);
+    // other members are not limited
+    expect((await sendMsg(c!.token)).status).toBe(201);
+  });
+
+  it('everyone clears the lock; the page itself is not limited', async () => {
+    const room = await makeRoom(['A', 'B', 'C']);
+    const [a, b] = room.peers;
+    await lock(room, b!.id);
+    const page = await post(`/api/room/${room.pairing_id}/send`, { json: { as: a!.view, to: '*', text: 'hi' } });
+    expect(page.status).toBe(201);
+    expect((await lock(room, null)).json).toEqual({ send_to: null });
+    expect((await sendMsg(a!.token)).json.to_peer).toBe('*');
+  });
+
+  it('rejects unknown recipients and bad tokens', async () => {
+    const room = await makeRoom();
+    expect((await lock(room, 'nobody')).status).toBe(400);
+    expect((await lock(room, room.peers[0]!.id)).status).toBe(400);
+    expect((await post(`/api/room/${room.pairing_id}/sendto`, { json: { as: 'x', to: '*' } })).status).toBe(403);
   });
 });

@@ -55,7 +55,7 @@ export type GlobalState = {
 
 export type RoomState = { peers: Peer[]; messages: Message[] };
 
-export type Me = { peer_id: string; name: string; mode: 'auto' | 'manual'; code?: string };
+export type Me = { peer_id: string; name: string; mode: 'auto' | 'manual'; code?: string; send_to?: string | null };
 
 /** Relay room-stream events. */
 export type RosterEvent = {

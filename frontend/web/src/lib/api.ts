@@ -46,6 +46,12 @@ export const api = {
       headers: viewHeaders(token, { 'Content-Type': 'application/json' }),
       body: JSON.stringify({ mode }),
     }),
+  setSendTo: (id: string, token: string, to: string) =>
+    call<unknown>(`/api/room/${encodeURIComponent(id)}/sendto`, {
+      method: 'POST',
+      headers: viewHeaders(token, { 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ to }),
+    }),
   deleteRoom: (id: string) =>
     fetch(`/api/admin/pairings/${encodeURIComponent(id)}`, { method: 'DELETE' }).then(okOrThrow),
   removePeer: (id: string) =>
@@ -79,6 +85,8 @@ export function errorText(e: unknown): string {
         return 'The relay did not answer in time. It may still have been delivered; check the feed before resending.';
       case 'relay_unreachable':
         return 'The relay is unreachable right now.';
+      case 'bad_recipient':
+        return 'That member is not in the room any more.';
       case 'not_paired':
         return 'The room is closed.';
       default:

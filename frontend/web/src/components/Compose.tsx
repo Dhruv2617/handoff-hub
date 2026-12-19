@@ -11,6 +11,7 @@ export function Compose({
   token,
   peers,
   meId,
+  serverTo,
   disabled,
   onSent,
 }: {
@@ -18,21 +19,34 @@ export function Compose({
   token: string;
   peers: Peer[];
   meId?: string;
+  /** Recipient saved on the relay ('*' = everyone); undefined until it has loaded. */
+  serverTo?: string;
   disabled?: boolean;
   onSent: () => void;
 }) {
   const [text, setText] = useState('');
   const [pref] = useState(() => loadPref(roomId));
   const [type, setType] = useState<SendType>(pref.type);
-  const [to, setTo] = useState(pref.to);
+  const [to, setTo] = useState('*');
+  const synced = useRef(false);
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<{ ok: boolean; text: string } | null>(null);
   const area = useRef<HTMLTextAreaElement>(null);
   const others = peers.filter((p) => p.id !== meId);
 
-  // The saved choice is never rewritten by the member list. If that member is
-  // not (yet) listed, send/show "everyone" for now but keep the saved value.
+  // The recipient lives on the relay, which also holds this member's agent to
+  // it. Take it from there once, then keep it in step as the user changes it.
+  useEffect(() => {
+    if (serverTo === undefined || synced.current) return;
+    synced.current = true;
+    setTo(serverTo);
+  }, [serverTo]);
+  // If that member is not (yet) listed, show "everyone" but keep the saved value.
   const effTo = to === '*' || peers.length === 0 || others.some((p) => p.id === to) ? to : '*';
+  const pick = (v: string) => {
+    setTo(v);
+    api.setSendTo(roomId, token, v).catch((e) => setNote({ ok: false, text: errorText(e) }));
+  };
   useEffect(() => {
     savePref(roomId, { to, type });
   }, [roomId, to, type]);
@@ -89,7 +103,7 @@ export function Compose({
         />
         <select
           value={effTo}
-          onChange={(e) => setTo(e.target.value)}
+          onChange={(e) => pick(e.target.value)}
           disabled={disabled}
           className="ml-auto rounded-xl bg-white/5 px-3 py-2 text-xs text-zinc-200 ring-1 ring-white/10 outline-none ring-inset focus:ring-violet-400/50 disabled:opacity-50"
         >
