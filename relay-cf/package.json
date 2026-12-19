@@ -1,0 +1,21 @@
+{
+  "name": "handoff-hub-relay-cf",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Handoff Hub relay as a Cloudflare Worker + Durable Objects (SQLite-backed)",
+  "scripts": {
+    "dev": "wrangler dev",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "build:web": "cd ../frontend/web && npm install && npm run build",
+    "deploy": "wrangler deploy"
+  },
+  "devDependencies": {
+    "@cloudflare/vitest-plugin": "^1.13.0",
+    "@cloudflare/workers-types": "^4.20260101.0",
+    "typescript": "^5.9.0",
+    "vitest": "^4.1.0",
+    "wrangler": "^4.176.0"
+  }
+}
