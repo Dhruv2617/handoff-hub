@@ -37,6 +37,31 @@ function assertSecureUrl(url: string): void {
 
 const REQUEST_TIMEOUT_MS = 30000;
 const STREAM_IDLE_MS = 60000;
+const WS_OPEN_TIMEOUT_MS = 10000;
+const WS_PING_MS = 25000;
+const WS_IDLE_MS = 70000;
+const WS_RETRY_AFTER_MS = 10 * 60 * 1000;
+const HTTP_WAIT_CHUNK_S = 60;
+
+/** The slice of the WebSocket API used here (Node 22+ has a global one). */
+type WsLike = {
+  readyState: number;
+  send(data: string): void;
+  close(code?: number, reason?: string): void;
+  addEventListener(type: string, listener: (ev: any) => void): void;
+};
+type WsCtor = new (url: string, opts?: { headers?: Record<string, string> }) => WsLike;
+
+function wsCtor(): WsCtor | null {
+  if (process.env.HANDOFF_HUB_NO_WS === '1') return null;
+  const c = (globalThis as { WebSocket?: unknown }).WebSocket;
+  return typeof c === 'function' ? (c as WsCtor) : null;
+}
+
+// Relay URLs where a WebSocket could not be opened (a proxy that blocks
+// upgrades, an older relay without /v1/ws): use SSE / long-poll there for a
+// while, then try again.
+const wsBlockedUntil = new Map<string, number>();
 
 export class RelayClient {
   private readonly baseUrl: string;
@@ -159,7 +184,126 @@ export class RelayClient {
     });
   }
 
-  async wait(afterSeq = 0, timeout = 30): Promise<Message[]> {
+  /** True when a WebSocket can be tried for this relay right now. */
+  socketUsable(): boolean {
+    return wsCtor() !== null && Date.now() >= (wsBlockedUntil.get(this.baseUrl) ?? 0);
+  }
+
+  private blockSocket(): void {
+    wsBlockedUntil.set(this.baseUrl, Date.now() + WS_RETRY_AFTER_MS);
+  }
+
+  /** Open /v1/ws (token in the Authorization header, never the URL). Resolves
+   * with the open socket, or null if it could not be established. */
+  private openSocket(mode: 'channel' | 'hook', afterSeq: number): Promise<WsLike | null> {
+    const Ctor = wsCtor();
+    if (!Ctor || !this.token) return Promise.resolve(null);
+    const url = new URL(this.baseUrl + '/v1/ws');
+    url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
+    url.searchParams.set('mode', mode);
+    url.searchParams.set('after_seq', String(afterSeq));
+    return new Promise((resolve) => {
+      let ws: WsLike;
+      let settled = false;
+      const done = (v: WsLike | null): void => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        if (v === null) {
+          try {
+            ws?.close();
+          } catch {
+            // never opened
+          }
+        }
+        resolve(v);
+      };
+      const timer = setTimeout(() => done(null), WS_OPEN_TIMEOUT_MS);
+      try {
+        ws = new Ctor(url.toString(), { headers: { authorization: `Bearer ${this.token}` } });
+      } catch {
+        done(null);
+        return;
+      }
+      ws.addEventListener('open', () => done(ws));
+      ws.addEventListener('error', () => done(null));
+      ws.addEventListener('close', () => done(null));
+    });
+  }
+
+  /**
+   * Hook-style wait over a WebSocket: the relay can hibernate while this
+   * waits. Resolves with the messages, [] on timeout / roster change /
+   * interrupt, throws RelayError(401) when the membership is gone. Returns
+   * null if the socket was unusable or dropped early (caller falls back to HTTP).
+   */
+  private async waitSocket(afterSeq: number, timeout: number, interrupt?: () => boolean): Promise<Message[] | null> {
+    const ws = await this.openSocket('hook', afterSeq);
+    if (!ws) {
+      this.blockSocket();
+      return null;
+    }
+    return new Promise<Message[] | null>((resolve, reject) => {
+      let finished = false;
+      let lastRx = Date.now();
+      const finish = (fn: () => void): void => {
+        if (finished) return;
+        finished = true;
+        clearTimeout(deadline);
+        clearInterval(ticker);
+        try {
+          ws.close(1000, 'done');
+        } catch {
+          // already closed
+        }
+        fn();
+      };
+      const deadline = setTimeout(() => finish(() => resolve([])), timeout * 1000);
+      let sinceInterruptCheck = 0;
+      const ticker = setInterval(() => {
+        sinceInterruptCheck += 1;
+        if (interrupt?.()) return finish(() => resolve([]));
+        if (Date.now() - lastRx > WS_IDLE_MS) {
+          this.blockSocket();
+          return finish(() => resolve(null));
+        }
+        if (sinceInterruptCheck % 5 === 0) {
+          try {
+            ws.send('ping');
+          } catch {
+            // the close handler reports it
+          }
+        }
+      }, 5000);
+      ws.addEventListener('message', (ev: { data: unknown }) => {
+        lastRx = Date.now();
+        if (typeof ev.data !== 'string' || ev.data === 'pong') return;
+        let f: { t?: string; messages?: Message[] };
+        try {
+          f = JSON.parse(ev.data);
+        } catch {
+          return;
+        }
+        if (f.t === 'messages' && Array.isArray(f.messages)) finish(() => resolve(f.messages!));
+        else if (f.t === 'wake') finish(() => resolve([]));
+        else if (f.t === 'unauthorized') finish(() => reject(new RelayError(401, 'unauthorized', null)));
+      });
+      const dropped = (): void => finish(() => resolve(null));
+      ws.addEventListener('close', dropped);
+      ws.addEventListener('error', dropped);
+    });
+  }
+
+  async wait(afterSeq = 0, timeout = 30, interrupt?: () => boolean): Promise<Message[]> {
+    if (timeout >= 5 && this.socketUsable()) {
+      const started = Date.now();
+      const viaSocket = await this.waitSocket(afterSeq, timeout, interrupt);
+      if (viaSocket !== null) return viaSocket;
+      // The socket was unusable: finish the remaining time over plain HTTP.
+      timeout = Math.max(0, timeout - Math.floor((Date.now() - started) / 1000));
+    }
+    // Long-poll in chunks: one long request is easily cut by a proxy or timeout.
+    timeout = Math.min(timeout, HTTP_WAIT_CHUNK_S);
     return this.request('GET', '/v1/messages/wait', { query: { after_seq: afterSeq, timeout },
       timeoutMs: timeout * 1000 + 15000,
     });
@@ -201,8 +345,90 @@ export class RelayClient {
     let lastEventId: string | undefined = afterSeq > 0 ? String(afterSeq) : undefined;
     let abortController: AbortController | null = null;
 
+    let socket: WsLike | null = null;
+
+    // One WebSocket session (the relay can hibernate while it is open). Returns
+    // 'unusable' if it could not be opened (use SSE instead), else 'dropped'.
+    const connectSocket = async (): Promise<'unusable' | 'dropped'> => {
+      const ws = await this.openSocket('channel', lastEventId ? Number(lastEventId) : afterSeq);
+      if (!ws) return 'unusable';
+      if (closed) {
+        ws.close(1000, 'closed');
+        return 'dropped';
+      }
+      socket = ws;
+      onOpen?.();
+      return new Promise<'dropped'>((resolve) => {
+        let lastRx = Date.now();
+        const openedAt = Date.now();
+        // Frames are handled strictly in order; the resume point only advances
+        // after onMessage succeeded (a throw drops the socket and re-delivers).
+        let chain: Promise<void> = Promise.resolve();
+        let ended = false;
+        const end = (): void => {
+          if (ended) return;
+          ended = true;
+          clearInterval(ticker);
+          if (Date.now() - openedAt > 10000) backoffMs = 1000; // a healthy session: reconnect fast
+          try {
+            ws.close(1000, 'bye');
+          } catch {
+            // already closed
+          }
+          socket = null;
+          resolve('dropped');
+        };
+        const ticker = setInterval(() => {
+          if (Date.now() - lastRx > WS_IDLE_MS) return end();
+          try {
+            ws.send('ping');
+          } catch {
+            // the close handler reports it
+          }
+        }, WS_PING_MS);
+        ws.addEventListener('message', (ev: { data: unknown }) => {
+          lastRx = Date.now();
+          if (typeof ev.data !== 'string' || ev.data === 'pong') return;
+          const raw = ev.data;
+          chain = chain.then(async () => {
+            if (closed || ended) return;
+            let f: { t?: string; message?: Message; peer?: PeerPublic; id?: string };
+            try {
+              f = JSON.parse(raw);
+            } catch {
+              return;
+            }
+            if (f.t === 'message' && f.message) {
+              await onMessage(f.message);
+              lastEventId = String(f.message.seq);
+            } else if (f.t === 'paired' && f.peer) {
+              onPaired?.(f.peer);
+            } else if (f.t === 'left' && typeof f.id === 'string') {
+              onLeft?.(f.id);
+            } else if (f.t === 'unpaired') {
+              onUnpaired();
+            }
+          }).catch(() => end());
+        });
+        ws.addEventListener('close', end);
+        ws.addEventListener('error', end);
+      });
+    };
+
     const connect = async (): Promise<void> => {
       if (closed) return;
+      if (this.socketUsable()) {
+        const r = await connectSocket();
+        if (closed) return;
+        if (r === 'dropped') {
+          await new Promise((resolve) => setTimeout(resolve, backoffMs));
+          backoffMs = Math.min(backoffMs * 2, maxBackoffMs);
+          void connect();
+          return;
+        }
+        // Could not open one: SSE for the next while.
+        this.blockSocket();
+      }
       const controller = new AbortController();
       abortController = controller;
       const url = new URL(this.baseUrl + '/v1/stream');
@@ -325,6 +551,11 @@ export class RelayClient {
       close(): void {
         closed = true;
         abortController?.abort();
+        try {
+          (socket as WsLike | null)?.close(1000, 'closed');
+        } catch {
+          // already closed
+        }
       },
     };
   }

@@ -15,6 +15,8 @@ const HOME_DIR = mkdtempSync(path.join(tmpdir(), 'hh-hooks-home-'));
 // the whole test file at one temp home and giving each test its own cwd
 // (state files are keyed by a hash of cwd) is enough isolation.
 process.env.HANDOFF_HUB_HOME = HOME_DIR;
+// These tests drive the hooks against plain-HTTP fakes of the relay: no WebSocket.
+process.env.HANDOFF_HUB_NO_WS = '1';
 
 afterAll(() => {
   rmSync(HOME_DIR, { recursive: true, force: true });

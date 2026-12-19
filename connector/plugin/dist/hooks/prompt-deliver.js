@@ -296,6 +296,17 @@ function assertSecureUrl(url) {
 }
 var REQUEST_TIMEOUT_MS = 3e4;
 var STREAM_IDLE_MS = 6e4;
+var WS_OPEN_TIMEOUT_MS = 1e4;
+var WS_PING_MS = 25e3;
+var WS_IDLE_MS = 7e4;
+var WS_RETRY_AFTER_MS = 10 * 60 * 1e3;
+var HTTP_WAIT_CHUNK_S = 60;
+function wsCtor() {
+  if (process.env.HANDOFF_HUB_NO_WS === "1") return null;
+  const c = globalThis.WebSocket;
+  return typeof c === "function" ? c : null;
+}
+var wsBlockedUntil = /* @__PURE__ */ new Map();
 var RelayClient = class {
   baseUrl;
   token;
@@ -370,7 +381,117 @@ var RelayClient = class {
       query: { after_seq: afterSeq, limit, ...includeOwn ? { include_own: "true" } : {} }
     });
   }
-  async wait(afterSeq = 0, timeout = 30) {
+  /** True when a WebSocket can be tried for this relay right now. */
+  socketUsable() {
+    return wsCtor() !== null && Date.now() >= (wsBlockedUntil.get(this.baseUrl) ?? 0);
+  }
+  blockSocket() {
+    wsBlockedUntil.set(this.baseUrl, Date.now() + WS_RETRY_AFTER_MS);
+  }
+  /** Open /v1/ws (token in the Authorization header, never the URL). Resolves
+   * with the open socket, or null if it could not be established. */
+  openSocket(mode, afterSeq) {
+    const Ctor = wsCtor();
+    if (!Ctor || !this.token) return Promise.resolve(null);
+    const url = new URL(this.baseUrl + "/v1/ws");
+    url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
+    url.searchParams.set("mode", mode);
+    url.searchParams.set("after_seq", String(afterSeq));
+    return new Promise((resolve) => {
+      let ws;
+      let settled = false;
+      const done = (v) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        if (v === null) {
+          try {
+            ws?.close();
+          } catch {
+          }
+        }
+        resolve(v);
+      };
+      const timer = setTimeout(() => done(null), WS_OPEN_TIMEOUT_MS);
+      try {
+        ws = new Ctor(url.toString(), { headers: { authorization: `Bearer ${this.token}` } });
+      } catch {
+        done(null);
+        return;
+      }
+      ws.addEventListener("open", () => done(ws));
+      ws.addEventListener("error", () => done(null));
+      ws.addEventListener("close", () => done(null));
+    });
+  }
+  /**
+   * Hook-style wait over a WebSocket: the relay can hibernate while this
+   * waits. Resolves with the messages, [] on timeout / roster change /
+   * interrupt, throws RelayError(401) when the membership is gone. Returns
+   * null if the socket was unusable or dropped early (caller falls back to HTTP).
+   */
+  async waitSocket(afterSeq, timeout, interrupt) {
+    const ws = await this.openSocket("hook", afterSeq);
+    if (!ws) {
+      this.blockSocket();
+      return null;
+    }
+    return new Promise((resolve, reject) => {
+      let finished = false;
+      let lastRx = Date.now();
+      const finish = (fn) => {
+        if (finished) return;
+        finished = true;
+        clearTimeout(deadline);
+        clearInterval(ticker);
+        try {
+          ws.close(1e3, "done");
+        } catch {
+        }
+        fn();
+      };
+      const deadline = setTimeout(() => finish(() => resolve([])), timeout * 1e3);
+      let sinceInterruptCheck = 0;
+      const ticker = setInterval(() => {
+        sinceInterruptCheck += 1;
+        if (interrupt?.()) return finish(() => resolve([]));
+        if (Date.now() - lastRx > WS_IDLE_MS) {
+          this.blockSocket();
+          return finish(() => resolve(null));
+        }
+        if (sinceInterruptCheck % 5 === 0) {
+          try {
+            ws.send("ping");
+          } catch {
+          }
+        }
+      }, 5e3);
+      ws.addEventListener("message", (ev) => {
+        lastRx = Date.now();
+        if (typeof ev.data !== "string" || ev.data === "pong") return;
+        let f;
+        try {
+          f = JSON.parse(ev.data);
+        } catch {
+          return;
+        }
+        if (f.t === "messages" && Array.isArray(f.messages)) finish(() => resolve(f.messages));
+        else if (f.t === "wake") finish(() => resolve([]));
+        else if (f.t === "unauthorized") finish(() => reject(new RelayError(401, "unauthorized", null)));
+      });
+      const dropped = () => finish(() => resolve(null));
+      ws.addEventListener("close", dropped);
+      ws.addEventListener("error", dropped);
+    });
+  }
+  async wait(afterSeq = 0, timeout = 30, interrupt) {
+    if (timeout >= 5 && this.socketUsable()) {
+      const started = Date.now();
+      const viaSocket = await this.waitSocket(afterSeq, timeout, interrupt);
+      if (viaSocket !== null) return viaSocket;
+      timeout = Math.max(0, timeout - Math.floor((Date.now() - started) / 1e3));
+    }
+    timeout = Math.min(timeout, HTTP_WAIT_CHUNK_S);
     return this.request("GET", "/v1/messages/wait", {
       query: { after_seq: afterSeq, timeout },
       timeoutMs: timeout * 1e3 + 15e3
@@ -401,8 +522,81 @@ var RelayClient = class {
     const maxBackoffMs = 3e4;
     let lastEventId = afterSeq > 0 ? String(afterSeq) : void 0;
     let abortController = null;
+    let socket = null;
+    const connectSocket = async () => {
+      const ws = await this.openSocket("channel", lastEventId ? Number(lastEventId) : afterSeq);
+      if (!ws) return "unusable";
+      if (closed) {
+        ws.close(1e3, "closed");
+        return "dropped";
+      }
+      socket = ws;
+      onOpen?.();
+      return new Promise((resolve) => {
+        let lastRx = Date.now();
+        const openedAt = Date.now();
+        let chain = Promise.resolve();
+        let ended = false;
+        const end = () => {
+          if (ended) return;
+          ended = true;
+          clearInterval(ticker);
+          if (Date.now() - openedAt > 1e4) backoffMs = 1e3;
+          try {
+            ws.close(1e3, "bye");
+          } catch {
+          }
+          socket = null;
+          resolve("dropped");
+        };
+        const ticker = setInterval(() => {
+          if (Date.now() - lastRx > WS_IDLE_MS) return end();
+          try {
+            ws.send("ping");
+          } catch {
+          }
+        }, WS_PING_MS);
+        ws.addEventListener("message", (ev) => {
+          lastRx = Date.now();
+          if (typeof ev.data !== "string" || ev.data === "pong") return;
+          const raw = ev.data;
+          chain = chain.then(async () => {
+            if (closed || ended) return;
+            let f;
+            try {
+              f = JSON.parse(raw);
+            } catch {
+              return;
+            }
+            if (f.t === "message" && f.message) {
+              await onMessage(f.message);
+              lastEventId = String(f.message.seq);
+            } else if (f.t === "paired" && f.peer) {
+              onPaired?.(f.peer);
+            } else if (f.t === "left" && typeof f.id === "string") {
+              onLeft?.(f.id);
+            } else if (f.t === "unpaired") {
+              onUnpaired();
+            }
+          }).catch(() => end());
+        });
+        ws.addEventListener("close", end);
+        ws.addEventListener("error", end);
+      });
+    };
     const connect = async () => {
       if (closed) return;
+      if (this.socketUsable()) {
+        const r = await connectSocket();
+        if (closed) return;
+        if (r === "dropped") {
+          await new Promise((resolve) => setTimeout(resolve, backoffMs));
+          backoffMs = Math.min(backoffMs * 2, maxBackoffMs);
+          void connect();
+          return;
+        }
+        this.blockSocket();
+      }
       const controller = new AbortController();
       abortController = controller;
       const url = new URL(this.baseUrl + "/v1/stream");
@@ -512,6 +706,10 @@ var RelayClient = class {
       close() {
         closed = true;
         abortController?.abort();
+        try {
+          socket?.close(1e3, "closed");
+        } catch {
+        }
       }
     };
   }

@@ -197,6 +197,9 @@ function sanitizeName(name) {
   return cleaned || "a room member";
 }
 
+// src/relay-client.ts
+var WS_RETRY_AFTER_MS = 10 * 60 * 1e3;
+
 // src/incoming.ts
 var WAIT_TTL_MS = 24 * 60 * 60 * 1e3;
 function activeWaits(waits, now = Date.now()) {

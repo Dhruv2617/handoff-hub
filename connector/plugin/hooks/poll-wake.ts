@@ -209,9 +209,19 @@ async function main(): Promise<void> {
       }
       // The relay ends a wait early, empty, when someone joins or leaves; the
       // roster re-read below then shows the "connected" picture at once.
-      const chunk = Math.max(1, Math.min(60, Math.ceil((deadline - Date.now()) / 1000)));
+      // Over a WebSocket the relay can sleep while this waits, so wait the whole
+      // remaining window in one go; plain HTTP long-polls in 60 s chunks.
+      const remaining = Math.max(1, Math.ceil((deadline - Date.now()) / 1000));
+      const chunk = client.socketUsable() ? remaining : Math.min(60, remaining);
+      // A socket wait is long, so end it early if the Claude session is gone or
+      // the pairing was replaced or removed (what the loop head checks).
+      const interrupted = (): boolean => {
+        if (!hostAlive()) return true;
+        const cur = loadState(cwd, sessionId);
+        return !cur || !cur.pairingId || cur.peerToken !== token || cur.relayUrl !== relayUrl;
+      };
       try {
-        messages = await client.wait(now.lastSeenSeq, chunk);
+        messages = await client.wait(now.lastSeenSeq, chunk, interrupted);
         backoff = 2000;
         // Nothing new, and no half-arrived long message to flush: keep waiting.
         if (messages.length === 0 && !loadState(cwd, sessionId)?.partials) {
