@@ -50,12 +50,12 @@ describe('defaultRelayUrl', () => {
 
   test('falls back to the baked-in default when unset', () => {
     delete process.env.HANDOFF_HUB_RELAY_URL;
-    expect(defaultRelayUrl()).toBe('https://hh-relay-kush.fly.dev');
+    expect(defaultRelayUrl()).toBe('https://handoff-hub-relay.dhruvanand2617.workers.dev');
   });
 
   test('falls back when the env var is an empty string', () => {
     process.env.HANDOFF_HUB_RELAY_URL = '';
-    expect(defaultRelayUrl()).toBe('https://hh-relay-kush.fly.dev');
+    expect(defaultRelayUrl()).toBe('https://handoff-hub-relay.dhruvanand2617.workers.dev');
   });
 
   test('regression: falls back when the host passes the literal, un-substituted "${HANDOFF_HUB_RELAY_URL}" template text through verbatim', () => {
@@ -65,7 +65,7 @@ describe('defaultRelayUrl', () => {
     // RelayClient's constructor, before the MCP server ever opens stdio --
     // which the client can only report as a bare connection failure.
     process.env.HANDOFF_HUB_RELAY_URL = '${HANDOFF_HUB_RELAY_URL}';
-    expect(defaultRelayUrl()).toBe('https://hh-relay-kush.fly.dev');
+    expect(defaultRelayUrl()).toBe('https://handoff-hub-relay.dhruvanand2617.workers.dev');
   });
 
   test('uses a real env value when it is a valid URL', () => {

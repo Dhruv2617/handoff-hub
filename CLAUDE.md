@@ -38,7 +38,7 @@ node --test frontend/room-logic.test.mjs   # plain pages
 cd frontend/web && npm test && npm run build # React app (vitest, tsc, vite)
 ```
 
-Backend env vars (`PORT`, `HH_DB_PATH`, `HH_RATE_PER_HOUR`, `HH_ADMIN_TOKEN`, `HH_RELAY_URL`, `HH_PUBLIC_RELAY_URL`, `HH_VIEW_PORT`) are documented in `backend/README.md`. The plugin defaults to the shared relay `https://hh-relay-kush.fly.dev`; override with `HANDOFF_HUB_RELAY_URL`.
+Backend env vars (`PORT`, `HH_DB_PATH`, `HH_RATE_PER_HOUR`, `HH_ADMIN_TOKEN`, `HH_RELAY_URL`, `HH_PUBLIC_RELAY_URL`, `HH_VIEW_PORT`) are documented in `backend/README.md`. The plugin defaults to the shared relay `https://handoff-hub-relay.dhruvanand2617.workers.dev`; override with `HANDOFF_HUB_RELAY_URL`.
 
 ## Architecture
 
