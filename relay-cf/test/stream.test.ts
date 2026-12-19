@@ -502,5 +502,20 @@ describe('stream plumbing units', () => {
   });
 });
 
+describe('stream lifetime cap', () => {
+  it('ends a peer stream after sseMaxMs and releases presence', async () => {
+    const { pairing_id, peers } = await makeRoom();
+    const [d, m] = peers;
+    await inRoom(pairing_id, (room) => {
+      room.sseMaxMs = 150;
+    });
+    const sse = await stream(m!.token, {});
+    expect(await sse.ended(2000)).toBe(true);
+    await sleep(50);
+    const me = await get('/v1/me', { headers: auth(d!.token) });
+    expect(me.json.partner_online).toBe(false);
+  });
+});
+
 void ADMIN;
 void sleep;

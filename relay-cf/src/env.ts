@@ -10,6 +10,8 @@ export interface Env {
   HH_RATE_PER_HOUR?: string;
   HH_PAIR_RATE_PER_HOUR?: string;
   HH_RETENTION_DAYS?: string;
+  /** Max SSE stream lifetime in seconds (default 300, 0 = unlimited). */
+  HH_SSE_MAX_SECONDS?: string;
   HH_PUBLIC_RELAY_URL?: string;
 }
 

@@ -10,7 +10,8 @@
     "test": "vitest run",
     "build:web": "cd ../frontend/web && npm install && npm run build",
     "deploy": "wrangler deploy",
-    "types": "wrangler types"
+    "types": "wrangler types",
+    "test:e2e": "vitest run -c vitest.e2e.config.ts"
   },
   "devDependencies": {
     "@cloudflare/vitest-plugin": "^1.13.0",

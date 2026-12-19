@@ -3,7 +3,7 @@
   "name": "handoff-hub-relay",
   "main": "src/index.ts",
   "compatibility_date": "2025-12-01",
-  "compatibility_flags": ["nodejs_compat"],
+  "compatibility_flags": ["nodejs_compat", "enable_request_signal"],
 
   // The room viewer (React app). Build it first: `npm run build:web`.
   // Worker-first for everything except hashed build assets, so HTML gets the
@@ -28,7 +28,8 @@
   "vars": {
     "HH_RATE_PER_HOUR": "300",
     "HH_PAIR_RATE_PER_HOUR": "30",
-    "HH_RETENTION_DAYS": "30"
+    "HH_RETENTION_DAYS": "30",
+    "HH_SSE_MAX_SECONDS": "300"
     // HH_PUBLIC_RELAY_URL: optional; the room page's SSE base. Defaults to the Worker's own origin.
     // HH_ADMIN_TOKEN is a SECRET: `npx wrangler secret put HH_ADMIN_TOKEN` (never put it here).
   }

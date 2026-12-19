@@ -40,6 +40,8 @@ export class Room extends DurableObject<Env> {
   readonly bus: Bus;
   rateLimiter: RateLimiter;
   ackLimiter: RateLimiter;
+  /** Max SSE stream lifetime in ms (0 = unlimited). */
+  sseMaxMs: number;
   private lastOnline = new Map<string, string>();
   private tickScheduled = false;
   private ver = 0;
@@ -52,6 +54,7 @@ export class Room extends DurableObject<Env> {
     const rate = envNumber(env.HH_RATE_PER_HOUR, 300);
     this.rateLimiter = new RateLimiter(rate, now);
     this.ackLimiter = new RateLimiter(Math.max(rate * 10, 1000), now);
+    this.sseMaxMs = envNumber(env.HH_SSE_MAX_SECONDS, 300) * 1000;
     if (this.store.isInitialized()) {
       // Restore the long-poll grace window of members who polled just before
       // this object was evicted.
@@ -433,12 +436,12 @@ export class Room extends DurableObject<Env> {
       } else {
         startSeq = parsePyInt(q.get('after_seq'), 0);
       }
-      return this.peerStream(peer.id, startSeq);
+      return this.peerStream(peer.id, startSeq, request.signal);
     }
     if ((m = /^\/v1\/rooms\/([^/]+)\/stream$/.exec(path)) && method === 'GET') {
       const token = request.headers.get('x-view-token') || q.get('as') || '';
       if (!this.viewerPeer(token)) throw fail(403, 'bad_view_token');
-      return this.spectatorStream();
+      return this.spectatorStream(request.signal);
     }
     if ((m = /^\/v1\/rooms\/([^/]+)\/peers\/([^/]+)\/send$/.exec(path)) && method === 'POST') {
       // Send as a room member (the room page's compose box). The Worker already
@@ -602,9 +605,10 @@ export class Room extends DurableObject<Env> {
   }
 
   /** The member's SSE channel: replay after `startSeq`, then live events. */
-  private peerStream(peerId: string, startSeq: number): Response {
+  private peerStream(peerId: string, startSeq: number, signal: AbortSignal): Response {
     const self = this;
     const cancelled = deferred();
+    onAbort(signal, cancelled);
     async function* gen(): AsyncGenerator<Uint8Array> {
       // Subscribe before reading the replay: a send that happens concurrently is
       // observed either in the replay query or in the live loop's own query
@@ -670,14 +674,15 @@ export class Room extends DurableObject<Env> {
         self.scheduleTick();
       }
     }
-    return sseResponse(gen(), cancelled, {});
+    return sseResponse(gen(), cancelled, {}, this.sseMaxMs);
   }
 
   /** Spectator SSE for the browser room page: roster + message metadata (never
    * bodies or tokens). */
-  private spectatorStream(): Response {
+  private spectatorStream(signal: AbortSignal): Response {
     const self = this;
     const cancelled = deferred();
+    onAbort(signal, cancelled);
     async function* gen(): AsyncGenerator<Uint8Array> {
       const status = self.store.pairingStatus();
       if (status === null || status === 'closed') {
@@ -709,7 +714,7 @@ export class Room extends DurableObject<Env> {
         queue.end();
       }
     }
-    return sseResponse(gen(), cancelled, { 'access-control-allow-origin': '*' });
+    return sseResponse(gen(), cancelled, { 'access-control-allow-origin': '*' }, this.sseMaxMs);
   }
 }
 
@@ -717,6 +722,12 @@ interface Deferred {
   promise: Promise<void>;
   resolve: () => void;
   done: boolean;
+}
+
+/** The client went away (needs the enable_request_signal compat flag). */
+function onAbort(signal: AbortSignal, d: Deferred): void {
+  if (signal.aborted) d.resolve();
+  else signal.addEventListener('abort', () => d.resolve(), { once: true });
 }
 
 function deferred(): Deferred {
@@ -730,19 +741,25 @@ function deferred(): Deferred {
   return d;
 }
 
-function sseResponse(it: AsyncGenerator<Uint8Array>, cancelled: Deferred, headers: Record<string, string>): Response {
+function sseResponse(it: AsyncGenerator<Uint8Array>, cancelled: Deferred, headers: Record<string, string>, maxMs: number): Response {
+  // Server-side lifetime cap: if a client vanishes without the runtime telling
+  // us, the stream still ends and releases presence. Clients reconnect.
+  const life = maxMs > 0 ? setTimeout(() => cancelled.resolve(), maxMs) : undefined;
   const body = new ReadableStream<Uint8Array>(
     {
       async pull(controller) {
         try {
           const r = await it.next();
-          if (r.done) controller.close();
-          else controller.enqueue(r.value);
+          if (r.done) {
+            clearTimeout(life);
+            controller.close();
+          } else controller.enqueue(r.value);
         } catch (e) {
           controller.error(e);
         }
       },
       async cancel() {
+        clearTimeout(life);
         cancelled.resolve();
         await it.return(undefined).catch(() => {});
       },

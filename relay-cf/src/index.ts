@@ -2,7 +2,7 @@
 // Python relay), the viewer's JSON API (frontend/view.py) and the static room
 // viewer app.
 import { createHash, timingSafeEqual } from 'node:crypto';
-import { DIRECTORY_NAME, type Reply } from './room.js';
+import { DIRECTORY_NAME, type Reply, type Room } from './room.js';
 import { envNumber, type Env } from './env.js';
 import { HttpError, MAX_BODY_BYTES, bearerToken, clientIp, errorResponse, fail, json, readBodyLimited, readJson } from './http.js';
 import { isUlid, pairingIdOfPeerId, pairingIdOfToken } from './ids.js';
@@ -26,6 +26,21 @@ function requireAdmin(request: Request, env: Env): void {
   if (!env.HH_ADMIN_TOKEN) throw fail(503, 'admin_disabled');
   const supplied = request.headers.get('x-admin-token') ?? '';
   if (!safeEqual(supplied, env.HH_ADMIN_TOKEN)) throw fail(401, 'unauthorized');
+}
+
+/** Forward a streaming (SSE) request to a Room and tie the response's lifetime to
+ * the client: when the client disconnects, request.signal aborts (needs the
+ * enable_request_signal compat flag) and pipeTo cancels the Room's response body,
+ * which ends the Room-side stream and releases its presence. A bare pass-through
+ * does not reliably propagate a client disconnect to the Durable Object. */
+async function forwardStream(stub: DurableObjectStub<Room>, request: Request): Promise<Response> {
+  console.log('DBG stream open');
+  request.signal.addEventListener('abort', () => console.log('DBG worker abort'));
+  const res = await stub.fetch(request);
+  if (!res.body || !(res.headers.get('content-type') ?? '').startsWith('text/event-stream')) return res;
+  const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>();
+  res.body.pipeTo(writable, { signal: request.signal }).catch(() => {});
+  return new Response(readable, { status: res.status, headers: res.headers });
 }
 
 const room = (env: Env, pairingId: string) => env.ROOM.get(env.ROOM.idFromName(pairingId));
@@ -68,6 +83,7 @@ async function relay(request: Request, env: Env, url: URL): Promise<Response | n
     const token = bearerToken(request);
     const pid = token ? pairingIdOfToken(token) : null;
     if (!pid) throw fail(401, 'unauthorized');
+    if (path === '/v1/stream') return await forwardStream(room(env, pid), request);
     return await room(env, pid).fetch(request);
   }
 
@@ -75,7 +91,7 @@ async function relay(request: Request, env: Env, url: URL): Promise<Response | n
     if (method !== 'GET') return json(405, { detail: 'Method Not Allowed' });
     // No such room (or a malformed id) is indistinguishable from a bad token.
     if (!isUlid(m[1]!)) throw fail(403, 'bad_view_token');
-    return await room(env, m[1]!).fetch(request);
+    return await forwardStream(room(env, m[1]!), request);
   }
 
   if ((m = /^\/v1\/rooms\/([^/]+)\/peers\/([^/]+)\/(send|mode)$/.exec(path))) {
