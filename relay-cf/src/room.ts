@@ -18,6 +18,30 @@ const MAX_WAIT_TIMEOUT = 600;
 const PRESENCE_INTERVAL_MS = 60_000;
 const PING_INTERVAL_MS = 25_000;
 const ONLINE_WINDOW_SECONDS = 150;
+/** While only hibernatable WebSockets are open the object sleeps; this alarm
+ * (~288 wakes a day) only reaps sockets whose client vanished without a close. */
+const WS_TICK_MS = 300_000;
+/** A WebSocket with no ping/pong (auto-response) or traffic this long is dead. */
+const WS_STALE_SECONDS = 240;
+const WS_MAX_PER_PEER = 4;
+const WS_OPEN = 1;
+
+/** Per-socket state kept in the WebSocket attachment (<= 2048 bytes), so it
+ * survives the object's hibernation. */
+interface WsAtt {
+  /** peer id */
+  p: string;
+  /** channel (SSE-like push) or hook (one-shot waiter, like /v1/messages/wait) */
+  m: 'c' | 'h';
+  /** last seq already sent / after_seq of the hook wait */
+  s: number;
+  /** member count when a hook wait began (a change ends the wait) */
+  n: number;
+  /** member ids this channel socket knows about, to emit paired / left */
+  k: string[];
+  /** connect time (s since epoch) */
+  t: number;
+}
 export const DIRECTORY_NAME = 'directory';
 
 export interface Reply {
@@ -43,7 +67,7 @@ export class Room extends DurableObject<Env> {
   /** Max SSE stream lifetime in ms (0 = unlimited). */
   sseMaxMs: number;
   private lastOnline = new Map<string, string>();
-  private tickScheduled = false;
+  private closing = new WeakSet<WebSocket>();
   private ver = 0;
 
   constructor(ctx: DurableObjectState, env: Env) {
@@ -51,6 +75,10 @@ export class Room extends DurableObject<Env> {
     const now = () => this.now();
     this.store = new RoomStore(ctx.storage.sql, (fn) => ctx.storage.transactionSync(fn), now);
     this.bus = new Bus(now);
+    this.bus.external = () => this.wsCounts();
+    this.bus.onWake = (id) => this.flushPeerSockets(id);
+    // Keepalives answered by the runtime without waking a hibernated object.
+    ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair('ping', 'pong'));
     const rate = envNumber(env.HH_RATE_PER_HOUR, 300);
     this.rateLimiter = new RateLimiter(rate, now);
     this.ackLimiter = new RateLimiter(Math.max(rate * 10, 1000), now);
@@ -61,7 +89,19 @@ export class Room extends DurableObject<Env> {
       for (const p of this.store.peersOf()) {
         if (p.wait_end !== null) this.bus.lastWaitEnd.set(p.id, p.wait_end);
       }
-      this.lastOnline = this.currentlyOnline();
+      this.lastOnline = this.loadLastOnline() ?? this.currentlyOnline();
+    }
+  }
+
+  /** The presence last published. Kept in storage so an object that slept
+   * through a change (a hook grace window ending) still reports it on wake. */
+  private loadLastOnline(): Map<string, string> | undefined {
+    try {
+      const raw = this.ctx.storage.kv.get('lastOnline');
+      if (typeof raw !== 'string') return undefined;
+      return new Map(JSON.parse(raw) as [string, string][]);
+    } catch {
+      return undefined;
     }
   }
 
@@ -75,7 +115,7 @@ export class Room extends DurableObject<Env> {
 
   /** Stamp who is listening and tell room pages about changes (every ~60 s
    * while anyone listens, like the Python relay's presence loop). */
-  refreshPresence(): void {
+  refreshPresence(heartbeat = true): void {
     if (!this.store.isInitialized()) return;
     const nowOnline = this.currentlyOnline();
     const t = this.now();
@@ -86,27 +126,266 @@ export class Room extends DurableObject<Env> {
     for (const [id, via] of nowOnline) if (this.lastOnline.get(id) !== via) this.store.touchPeer(id, t, via);
     for (const id of this.lastOnline.keys()) if (!nowOnline.has(id)) this.store.touchPeer(id, t);
     this.lastOnline = nowOnline;
+    if (changed.size) {
+      try {
+        this.ctx.storage.kv.put('lastOnline', JSON.stringify([...nowOnline]));
+      } catch {
+        // best-effort
+      }
+    }
     const status = this.store.pairingStatus();
     if (changed.size && status !== null && status !== 'closed') this.publishRoster();
-    this.syncDirectory();
+    if (heartbeat || changed.size) this.syncDirectory();
+  }
+
+  /** Ms until the next presence alarm: 60 s while an SSE stream or long-poll is
+   * open (the object is awake anyway), the end of a hook grace window, or a slow
+   * 5 min reaper tick while only hibernated WebSockets are open. null = none. */
+  private nextTickDelay(): number | null {
+    let d: number | null = null;
+    const min = (v: number) => (d = d === null ? v : Math.min(d, v));
+    if (this.bus.openStreams.size > 0 || this.bus.openWaits.size > 0) min(PRESENCE_INTERVAL_MS);
+    const t = this.now();
+    for (const [, ended] of this.bus.lastWaitEnd) {
+      const remaining = ended + this.bus.graceSeconds - t;
+      if (remaining > 0) min(remaining * 1000 + 500);
+    }
+    if (this.openSockets().length > 0) min(WS_TICK_MS);
+    return d;
   }
 
   private scheduleTick(): void {
-    if (this.tickScheduled) return;
-    this.tickScheduled = true;
-    this.ctx.storage.setAlarm(Date.now() + PRESENCE_INTERVAL_MS).catch(() => {
-      this.tickScheduled = false;
-    });
+    const d = this.nextTickDelay();
+    if (d === null) return;
+    const at = Date.now() + d;
+    this.ctx.storage
+      .getAlarm()
+      .then((cur) => (cur === null || cur > at ? this.ctx.storage.setAlarm(at) : undefined))
+      .catch(() => {});
   }
 
   async alarm(): Promise<void> {
-    this.tickScheduled = false;
     try {
+      this.reapStaleSockets();
       this.refreshPresence();
     } catch {
       // presence is best-effort
     }
-    if (this.bus.onlinePeerIds().size > 0 || this.lastOnline.size > 0) this.scheduleTick();
+    this.scheduleTick();
+  }
+
+  // --- hibernatable WebSockets ------------------------------------------------
+
+  private openSockets(): WebSocket[] {
+    return this.ctx.getWebSockets().filter((ws) => ws.readyState === WS_OPEN && !this.closing.has(ws));
+  }
+
+  private att(ws: WebSocket): WsAtt | null {
+    try {
+      return (ws.deserializeAttachment() as WsAtt | null) ?? null;
+    } catch {
+      return null;
+    }
+  }
+
+  private saveAtt(ws: WebSocket, a: WsAtt): void {
+    try {
+      ws.serializeAttachment(a);
+    } catch {
+      // over 2 KB (a huge roster): drop the known-members list, keep the rest
+      ws.serializeAttachment({ ...a, k: [] });
+    }
+  }
+
+  /** Open sockets per peer, by kind: channel -> 'streams', hook -> 'waits'. */
+  private wsCounts(): { streams: Map<string, number>; waits: Map<string, number> } {
+    const streams = new Map<string, number>();
+    const waits = new Map<string, number>();
+    for (const ws of this.openSockets()) {
+      const a = this.att(ws);
+      if (!a) continue;
+      const m = a.m === 'c' ? streams : waits;
+      m.set(a.p, (m.get(a.p) ?? 0) + 1);
+    }
+    return { streams, waits };
+  }
+
+  private send(ws: WebSocket, frame: unknown): void {
+    try {
+      ws.send(JSON.stringify(frame));
+    } catch {
+      // the socket is going away; its close handler cleans up
+    }
+  }
+
+  /** Close a socket from our side and account for it (hook grace window). */
+  private endSocket(ws: WebSocket, code = 1000, reason = 'done'): void {
+    const a = this.att(ws);
+    this.closing.add(ws);
+    try {
+      ws.close(code, reason);
+    } catch {
+      // already closed
+    }
+    if (a) this.socketGone(a);
+  }
+
+  private socketGone(a: WsAtt): void {
+    if (a.m !== 'h') return;
+    const t = this.now();
+    this.bus.lastWaitEnd.set(a.p, t);
+    if (this.store.isInitialized() && this.store.peerById(a.p)) this.store.setWaitEnd(a.p, t);
+  }
+
+  private reapStaleSockets(): void {
+    const t = this.now();
+    for (const ws of this.openSockets()) {
+      const a = this.att(ws);
+      if (!a) continue;
+      let last = a.t;
+      try {
+        const ping = this.ctx.getWebSocketAutoResponseTimestamp(ws);
+        if (ping) last = Math.max(last, ping.getTime() / 1000);
+      } catch {
+        // keep connect time
+      }
+      if (t - last > WS_STALE_SECONDS) this.endSocket(ws, 1001, 'stale');
+    }
+  }
+
+  /** Push whatever peer `peerId`'s sockets are waiting for (called from wake()). */
+  private flushPeerSockets(peerId: string): void {
+    for (const ws of this.openSockets()) {
+      const a = this.att(ws);
+      if (a && a.p === peerId) this.flushSocket(ws, a);
+    }
+  }
+
+  /** Bring one socket up to date from the store, as the SSE generator / the
+   * /wait loop do: messages after its resume point, roster joins and leaves, and
+   * the end of the membership. Re-derives from the store, never from a payload. */
+  private flushSocket(ws: WebSocket, a: WsAtt): void {
+    const status = this.store.pairingStatusForPeer(a.p);
+    const closed = status === 'closed' || status === null;
+    if (a.m === 'h') {
+      const msgs = this.store.listFor(a.p, a.s);
+      if (msgs.length) {
+        this.send(ws, { t: 'messages', messages: msgs });
+        this.endSocket(ws);
+      } else if (closed) {
+        this.send(ws, { t: 'unauthorized' });
+        this.endSocket(ws);
+      } else if (this.store.memberCount() !== a.n) {
+        this.send(ws, { t: 'wake' });
+        this.endSocket(ws);
+      }
+      return;
+    }
+    let dirty = false;
+    if (!closed) {
+      const current = this.store.othersOf(a.p);
+      const ids = new Set(current.map((o) => o.id));
+      const known = new Set(a.k);
+      for (const o of current) {
+        if (!known.has(o.id)) {
+          known.add(o.id);
+          this.send(ws, { t: 'paired', peer: peerPublic(o) });
+          dirty = true;
+        }
+      }
+      for (const gone of [...known].filter((id) => !ids.has(id)).sort()) {
+        known.delete(gone);
+        this.send(ws, { t: 'left', id: gone });
+        dirty = true;
+      }
+      a.k = [...known];
+    }
+    for (;;) {
+      const pending = this.store.listFor(a.p, a.s);
+      if (!pending.length) break;
+      for (const m of pending) {
+        a.s = m.seq;
+        this.send(ws, { t: 'message', message: m });
+      }
+      dirty = true;
+    }
+    if (closed) {
+      this.send(ws, { t: 'unpaired' });
+      this.endSocket(ws);
+      return;
+    }
+    if (dirty) this.saveAtt(ws, a);
+  }
+
+  /** GET /v1/ws?mode=channel|hook&after_seq=N with a Bearer token: the
+   * hibernation-friendly twin of /v1/stream (channel) and /v1/messages/wait
+   * (hook). Frames are JSON: {t:'message'|'paired'|'left'|'unpaired'|'messages'|'wake'|'unauthorized'}. */
+  private wsUpgrade(request: Request, q: URLSearchParams): Response {
+    if ((request.headers.get('upgrade') ?? '').toLowerCase() !== 'websocket') {
+      return json(426, { error: 'upgrade_required' });
+    }
+    const peer = this.authRead(request);
+    const mode = q.get('mode') ?? 'channel';
+    if (mode !== 'channel' && mode !== 'hook') throw fail(400, 'schema_invalid');
+    const afterSeq = parsePyInt(q.get('after_seq'), 0);
+    // A reconnecting client can leave a zombie behind: keep the newest few.
+    const mine = this.openSockets().filter((ws) => this.att(ws)?.p === peer.id && this.att(ws)?.m === (mode === 'channel' ? 'c' : 'h'));
+    mine.sort((x, y) => (this.att(x)?.t ?? 0) - (this.att(y)?.t ?? 0));
+    for (const old of mine.slice(0, Math.max(0, mine.length - (WS_MAX_PER_PEER - 1)))) this.endSocket(old, 1008, 'replaced');
+
+    const pair = new WebSocketPair();
+    const client = pair[0];
+    const server = pair[1];
+    this.ctx.acceptWebSocket(server);
+    const att: WsAtt = {
+      p: peer.id,
+      m: mode === 'channel' ? 'c' : 'h',
+      s: afterSeq,
+      n: this.store.memberCount(),
+      k: this.store.othersOf(peer.id).map((o) => o.id),
+      t: this.now(),
+    };
+    this.saveAtt(server, att);
+    this.send(server, { t: 'ready' });
+    this.flushSocket(server, att);
+    this.refreshPresence(false);
+    this.scheduleTick();
+    return new Response(null, { status: 101, webSocket: client });
+  }
+
+  webSocketMessage(ws: WebSocket, _message: string | ArrayBuffer): void {
+    // Client frames carry nothing the server needs ('ping' is auto-answered).
+    // Any traffic proves the socket is alive; a wake lands here too, so bring
+    // the socket up to date in case a push raced the hibernation.
+    const a = this.att(ws);
+    if (a && !this.closing.has(ws)) this.flushSocket(ws, a);
+  }
+
+  webSocketClose(ws: WebSocket, code: number, _reason: string, _wasClean: boolean): void {
+    this.onSocketClosed(ws, code);
+  }
+
+  webSocketError(ws: WebSocket, _error: unknown): void {
+    this.onSocketClosed(ws, 1011);
+  }
+
+  private onSocketClosed(ws: WebSocket, code: number): void {
+    const a = this.att(ws);
+    const already = this.closing.has(ws);
+    this.closing.add(ws);
+    try {
+      // 1005/1006 are reserved: never echo them.
+      ws.close(code === 1005 || code === 1006 || code < 1000 ? 1000 : code, 'bye');
+    } catch {
+      // already closed
+    }
+    if (a && !already) this.socketGone(a);
+    try {
+      this.refreshPresence(false);
+      this.scheduleTick();
+    } catch {
+      // presence is best-effort
+    }
   }
 
   // --- directory sync -------------------------------------------------------
@@ -426,6 +705,7 @@ export class Room extends DurableObject<Env> {
       void peer;
       return json(200, this.store.questions(feature));
     }
+    if (path === '/v1/ws' && method === 'GET') return this.wsUpgrade(request, q);
     if (path === '/v1/stream' && method === 'GET') {
       const peer = this.authRead(request);
       const lastEventId = request.headers.get('last-event-id');

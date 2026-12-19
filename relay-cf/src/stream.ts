@@ -84,6 +84,14 @@ export class Bus {
   readonly openWaits = new Map<string, number>();
   readonly lastWaitEnd = new Map<string, number>();
   private spectators = new Set<RoomQueue>();
+  /** Listeners that live outside this object's memory: hibernatable WebSockets
+   * (counted from ctx.getWebSockets() + attachments, so they survive eviction). */
+  external: () => { streams: ReadonlyMap<string, number>; waits: ReadonlyMap<string, number> } = () => ({
+    streams: new Map(),
+    waits: new Map(),
+  });
+  /** Called by wake(): the Room pushes to its WebSockets from here. */
+  onWake: ((peerId: string) => void) | null = null;
 
   constructor(private now: () => number = () => Date.now() / 1000) {}
 
@@ -102,6 +110,7 @@ export class Bus {
     this.wakes.get(peerId)?.resolve();
     // A fresh, unresolved signal so a later eventFor() does not hand out a stale one.
     this.wakes.set(peerId, newWake());
+    this.onWake?.(peerId);
   }
 
   wakeAll(peerIds: Iterable<string>): void {
@@ -171,19 +180,25 @@ export class Bus {
   }
 
   isOnline(peerId: string): boolean {
+    const x = this.external();
     if ((this.openStreams.get(peerId) ?? 0) > 0 || (this.openWaits.get(peerId) ?? 0) > 0) return true;
+    if ((x.streams.get(peerId) ?? 0) > 0 || (x.waits.get(peerId) ?? 0) > 0) return true;
     const ended = this.lastWaitEnd.get(peerId);
     return ended !== undefined && this.now() - ended < this.graceSeconds;
   }
 
   /** 'channel' (open SSE stream), 'hook' (long-poll, incl. grace) or null. */
   listeningVia(peerId: string): 'channel' | 'hook' | null {
-    if ((this.openStreams.get(peerId) ?? 0) > 0) return 'channel';
+    if ((this.openStreams.get(peerId) ?? 0) > 0 || (this.external().streams.get(peerId) ?? 0) > 0) return 'channel';
     return this.isOnline(peerId) ? 'hook' : null;
   }
 
   onlinePeerIds(): Set<string> {
-    const candidates = new Set([...this.openStreams.keys(), ...this.openWaits.keys(), ...this.lastWaitEnd.keys()]);
+    const x = this.external();
+    const candidates = new Set([
+      ...this.openStreams.keys(), ...this.openWaits.keys(), ...this.lastWaitEnd.keys(),
+      ...x.streams.keys(), ...x.waits.keys(),
+    ]);
     return new Set([...candidates].filter((id) => this.isOnline(id)));
   }
 

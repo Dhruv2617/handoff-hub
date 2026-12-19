@@ -60,6 +60,7 @@ const TOKEN_ROUTES: Array<[RegExp, string[]]> = [
   [/^\/v1\/messages\/[^/]+\/status$/, ['POST']],
   [/^\/v1\/questions$/, ['GET']],
   [/^\/v1\/stream$/, ['GET']],
+  [/^\/v1\/ws$/, ['GET']],
 ];
 
 async function relay(request: Request, env: Env, url: URL): Promise<Response | null> {
