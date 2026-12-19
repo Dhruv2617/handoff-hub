@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react';
-import { CircleOff, RefreshCw, Zap } from 'lucide-react';
+import { Check, CircleOff, Copy, RefreshCw, Zap } from 'lucide-react';
+import { useState } from 'react';
 import { LISTEN_INFO, gradientFor, initials, typeStyle } from '../lib/format';
 import type { Listening } from '../lib/types';
 
@@ -166,5 +167,30 @@ export function ListenBadge({ via, compact }: { via: Listening | null; compact?:
       {icon}
       {compact ? (via === 'channel' ? 'Instant' : via === 'hook' ? 'Hook' : 'Not listening') : info.label}
     </span>
+  );
+}
+
+/** The room's pair code, one click to copy, so a member can invite others. */
+export function CodeChip({ code }: { code: string }) {
+  const [copied, setCopied] = useState(false);
+  const copy = () => {
+    navigator.clipboard?.writeText(code).then(
+      () => {
+        setCopied(true);
+        setTimeout(() => setCopied(false), 1500);
+      },
+      () => undefined,
+    );
+  };
+  return (
+    <button
+      type="button"
+      onClick={copy}
+      title="Pair code: others join with /handoff-hub:pair CODE. Click to copy."
+      className="inline-flex items-center gap-1.5 rounded-lg border border-white/10 bg-white/[0.04] px-2.5 py-1 font-mono text-xs tracking-wider text-zinc-200 transition hover:bg-white/[0.08]"
+    >
+      <span className="text-zinc-500">code</span> {code}
+      {copied ? <Check className="size-3.5 text-emerald-400" /> : <Copy className="size-3.5 text-zinc-500" />}
+    </button>
   );
 }

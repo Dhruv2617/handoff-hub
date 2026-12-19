@@ -106,6 +106,10 @@ export class Directory extends DurableObject<Env> {
     });
   }
 
+  /** The room's pair code, shown to its own members on the room page. */
+  codeOf(id: string): string | null {
+    return (this.rows('SELECT code FROM codes WHERE pairing_id = ?', id)[0]?.code as string | undefined) ?? null;
+  }
   removeRoom(id: string): void {
     const sql = this.ctx.storage.sql;
     this.ctx.storage.transactionSync(() => {

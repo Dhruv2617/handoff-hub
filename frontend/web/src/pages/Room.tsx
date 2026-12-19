@@ -4,7 +4,7 @@ import { useCallback, useMemo, useRef, useState } from 'react';
 import { Compose } from '../components/Compose';
 import { Members, type MembersHandle } from '../components/Members';
 import { MessageCard } from '../components/MessageCard';
-import { Brand, Card, Empty, LiveDot, Pill, Segmented } from '../components/ui';
+import { Brand, Card, CodeChip, Empty, LiveDot, Pill, Segmented } from '../components/ui';
 import { takeViewToken, useRoom, type Conn } from '../hooks/useRoom';
 import { errorText } from '../lib/api';
 import { TYPE_STYLE } from '../lib/format';
@@ -64,6 +64,7 @@ export default function Room({ roomId }: { roomId: string }) {
        <div className="mx-auto flex max-w-7xl flex-wrap items-center gap-3 px-4 py-3 sm:px-6">
         <Brand />
         <span className="hidden font-mono text-xs text-zinc-600 sm:inline">/ room {roomId.slice(-6)}</span>
+        {me?.code && <CodeChip code={me.code} />}
         <div className="ml-auto flex items-center gap-2">
           <Pill tone={c.tone === 'green' ? 'green' : c.tone === 'amber' ? 'amber' : c.tone === 'rose' ? 'rose' : 'zinc'}>
             {conn === 'connecting' || conn === 'reconnecting' ? (

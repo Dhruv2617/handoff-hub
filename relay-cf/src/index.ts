@@ -139,7 +139,15 @@ async function viewer(request: Request, env: Env, url: URL): Promise<Response | 
     const token = viewToken(request, url);
     if (!isUlid(m[1]!) || !token) return json(403, { error: 'bad_view_token' }, h);
     const stub = room(env, m[1]!);
-    return reply(m[2] === 'whoami' ? await stub.viewerWhoami(token) : await stub.viewerState(token), h);
+    if (m[2] === 'state') return reply(await stub.viewerState(token), h);
+    // The token was checked by the room; only then add the pair code, so a
+    // member can invite others from the room page.
+    const who = (await stub.viewerWhoami(token)) as Reply;
+    if (who.status === 200 && who.body && typeof who.body === 'object') {
+      const code = await directory(env).codeOf(m[1]!);
+      if (code) return reply({ ...who, body: { ...who.body, code } }, h);
+    }
+    return reply(who, h);
   }
   if ((m = /^\/api\/room\/([^/]+)\/(send|mode)$/.exec(path)) && method === 'POST') {
     if (!ID_RE.test(m[1]!)) return json(400, { error: 'bad_id' }, h);

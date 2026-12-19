@@ -5,8 +5,7 @@ import { api, errorText } from '../lib/api';
 import type { Peer } from '../lib/types';
 import { Segmented } from './ui';
 
-type SendType = 'update' | 'handoff' | 'question';
-
+import { loadPref, savePref, type SendType } from '../lib/composePref';
 export function Compose({
   roomId,
   token,
@@ -23,16 +22,23 @@ export function Compose({
   onSent: () => void;
 }) {
   const [text, setText] = useState('');
-  const [type, setType] = useState<SendType>('update');
-  const [to, setTo] = useState('*');
+  const [pref] = useState(() => loadPref(roomId));
+  const [type, setType] = useState<SendType>(pref.type);
+  const [to, setTo] = useState(pref.to);
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<{ ok: boolean; text: string } | null>(null);
   const area = useRef<HTMLTextAreaElement>(null);
   const others = peers.filter((p) => p.id !== meId);
 
+  // Fall back to everyone only once the member list has loaded and the chosen
+  // member is really gone; before that the list is empty and would wipe a
+  // saved choice on every reload.
   useEffect(() => {
-    if (to !== '*' && !others.some((p) => p.id === to)) setTo('*');
-  }, [others, to]);
+    if (peers.length > 0 && to !== '*' && !others.some((p) => p.id === to)) setTo('*');
+  }, [peers.length, others, to]);
+  useEffect(() => {
+    savePref(roomId, { to, type });
+  }, [roomId, to, type]);
 
   useEffect(() => {
     const el = area.current;

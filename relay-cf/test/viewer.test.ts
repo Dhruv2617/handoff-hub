@@ -22,7 +22,8 @@ describe('/api/room/:id/whoami', () => {
     const [d] = room.peers;
     const ok = await get(`/api/room/${room.pairing_id}/whoami`, { headers: vt(d!.view) });
     expect(ok.status).toBe(200);
-    expect(ok.json).toEqual({ peer_id: d!.id, name: 'Dhruv', mode: 'manual' });
+    // The page owner also gets the room's pair code, to invite others.
+    expect(ok.json).toEqual({ peer_id: d!.id, name: 'Dhruv', mode: 'manual', code: room.code });
     // legacy ?as= query works too
     expect((await get(`/api/room/${room.pairing_id}/whoami?as=${d!.view}`)).status).toBe(200);
     const bad = await get(`/api/room/${room.pairing_id}/whoami`, { headers: vt(other.peers[0]!.view) });
