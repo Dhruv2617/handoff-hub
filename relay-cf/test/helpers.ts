@@ -204,3 +204,27 @@ export async function inDirectory<T>(fn: (d: Directory) => T | Promise<T>): Prom
 }
 
 export const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+
+// --- a Worker whose HH_ADMIN_TOKEN secret is unset ---------------------------------
+
+import worker from '../src/index.js';
+
+/** Like call(), but through the Worker with the admin secret unset (admin routes disabled). */
+export async function callNoAdmin(method: string, path: string, init: Init = {}): Promise<Res> {
+  const headers: Record<string, string> = { ...(init.headers ?? {}) };
+  let reqBody: BodyInit | undefined = init.body as BodyInit | undefined;
+  if (init.json !== undefined) {
+    reqBody = JSON.stringify(init.json);
+    headers['content-type'] = 'application/json';
+  }
+  const noAdminEnv = { ROOM: env.ROOM, DIRECTORY: env.DIRECTORY, ASSETS: env.ASSETS } as any;
+  const r = await worker.fetch(new Request(`http://relay.test${path}`, { method, headers, body: reqBody }), noAdminEnv);
+  const text = await r.text();
+  let parsed: any = null;
+  try {
+    parsed = text ? JSON.parse(text) : null;
+  } catch {
+    parsed = null;
+  }
+  return { status: r.status, headers: r.headers, json: parsed, text };
+}
