@@ -28,6 +28,9 @@ export function Brand({ children }: { children?: ReactNode }) {
       <span className="font-semibold tracking-tight text-zinc-100 group-hover:text-white">
         Handoff <span className="text-gradient">Hub</span>
       </span>
+      <span className="rounded-full bg-orange-500/90 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-white">
+        Beta
+      </span>
       {children}
     </a>
   );
