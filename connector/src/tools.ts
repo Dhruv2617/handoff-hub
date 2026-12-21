@@ -78,6 +78,13 @@ function relayErrorMessage(err: RelayError): string {
   if (err.code === 'already_answered') {
     return 'That question already has your answer (or, in a two-member room, an answer). To change it, call reply again with supersedes set to your earlier reply\'s msg_id.';
   }
+  if (err.code === 'update_required') {
+    const cmd = err.body && typeof err.body === 'object' ? (err.body as Record<string, unknown>).update : undefined;
+    return `This Handoff Hub plugin is too old for the relay. Tell the user to update it: ${typeof cmd === 'string' ? cmd : 'claude plugin marketplace update handoff-hub, then reinstall the plugin'}.`;
+  }
+  if (err.code === 'send_locked') {
+    return 'The user limited who you may send to from the room page, so this recipient is not allowed. Send only to the member they chose (leave the recipient empty to use it), or ask the user to change it on the room page.';
+  }
   if (err.code === 'secret_detected') {
     return 'The relay refused this text because it looks like it contains a secret (API key, token, password or private key). Remove or mask it, then send again.';
   }

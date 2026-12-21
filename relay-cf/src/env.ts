@@ -13,6 +13,10 @@ export interface Env {
   /** Max SSE stream lifetime in seconds (default 300, 0 = unlimited). */
   HH_SSE_MAX_SECONDS?: string;
   HH_PUBLIC_RELAY_URL?: string;
+  /** Newest plugin version; older plugins get an update hint. Unset = no hints. */
+  HH_PLUGIN_LATEST?: string;
+  /** Oldest plugin version still served; older ones get 426. Unset = no limit. */
+  HH_PLUGIN_MIN?: string;
 }
 
 export const envNumber = (v: string | undefined, dflt: number): number => {

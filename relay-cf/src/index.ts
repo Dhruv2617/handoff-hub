@@ -5,6 +5,7 @@ import { createHash, timingSafeEqual } from 'node:crypto';
 import { DIRECTORY_NAME, type Reply, type Room } from './room.js';
 import { envNumber, type Env } from './env.js';
 import { HttpError, MAX_BODY_BYTES, bearerToken, clientIp, errorResponse, fail, json, readBodyLimited, readJson } from './http.js';
+import { clientVersion, tooOld, withUpdateHint } from './version.js';
 import { isUlid, pairingIdOfPeerId, pairingIdOfToken } from './ids.js';
 
 export { Room } from './room.js';
@@ -210,7 +211,11 @@ export default {
         return (await viewer(request, env, url)) ?? json(404, { detail: 'Not Found' }, VIEWER_HEADERS);
       }
       if (url.pathname === '/healthz' || url.pathname.startsWith('/v1/')) {
-        return (await relay(request, env, url)) ?? json(404, { detail: 'Not Found' });
+        const version = clientVersion(request);
+        const old = tooOld(version, env);
+        if (old && url.pathname !== '/healthz') return json(426, old);
+        const res = (await relay(request, env, url)) ?? json(404, { detail: 'Not Found' });
+        return withUpdateHint(res, version, env);
       }
       // Everything else is the room viewer app (SPA fallback by Workers assets).
       const res = await env.ASSETS.fetch(request);

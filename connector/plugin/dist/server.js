@@ -3262,8 +3262,8 @@ var require_utils = __commonJS({
       }
       return ind;
     }
-    function removeDotSegments(path2) {
-      let input = path2;
+    function removeDotSegments(path3) {
+      let input = path3;
       const output = [];
       let nextSlash = -1;
       let len = 0;
@@ -3337,11 +3337,11 @@ var require_utils = __commonJS({
       }
       return output.join("");
     }
-    function removeDotSegmentsRelative(path2) {
-      if (path2 === "" || path2[0] === "/") {
-        return removeDotSegments(path2);
+    function removeDotSegmentsRelative(path3) {
+      if (path3 === "" || path3[0] === "/") {
+        return removeDotSegments(path3);
       }
-      const segments = path2.split("/");
+      const segments = path3.split("/");
       const last = segments.length - 1;
       const output = [];
       let trailingDirectory = false;
@@ -3704,8 +3704,8 @@ var require_schemes = __commonJS({
       }
       if (wsComponent.resourceName) {
         const queryIndex = wsComponent.resourceName.indexOf("?");
-        const path2 = queryIndex === -1 ? wsComponent.resourceName : wsComponent.resourceName.slice(0, queryIndex);
-        wsComponent.path = path2 && path2 !== "/" ? path2 : void 0;
+        const path3 = queryIndex === -1 ? wsComponent.resourceName : wsComponent.resourceName.slice(0, queryIndex);
+        wsComponent.path = path3 && path3 !== "/" ? path3 : void 0;
         wsComponent.query = queryIndex === -1 ? void 0 : wsComponent.resourceName.slice(queryIndex + 1);
         wsComponent.resourceName = void 0;
       }
@@ -3871,7 +3871,7 @@ var require_fast_uri = __commonJS({
         normalizeString(uri, options);
       } else if (typeof uri === "object") {
         uri = /** @type {T} */
-        parse3(serialize(uri, options), options);
+        parse4(serialize(uri, options), options);
       }
       return uri;
     }
@@ -3914,8 +3914,8 @@ var require_fast_uri = __commonJS({
     function resolveComponent(base, relative, options, skipNormalization) {
       const target = {};
       if (!skipNormalization) {
-        base = parse3(serialize(base, options), options);
-        relative = parse3(serialize(relative, options), options);
+        base = parse4(serialize(base, options), options);
+        relative = parse4(serialize(relative, options), options);
       }
       options = options || {};
       if (!options.tolerant && relative.scheme) {
@@ -4233,7 +4233,7 @@ var require_fast_uri = __commonJS({
       }
       return { parsed, malformedAuthorityOrPort, malformedPercentEncoding, malformedSchemeSpecific, malformedHost, malformedScheme };
     }
-    function parse3(uri, opts) {
+    function parse4(uri, opts) {
       return parseWithStatus(uri, opts).parsed;
     }
     function normalizeString(uri, opts) {
@@ -4270,7 +4270,7 @@ var require_fast_uri = __commonJS({
       resolveComponent,
       equal,
       serialize,
-      parse: parse3
+      parse: parse4
     };
     module2.exports = fastUri;
     module2.exports.default = fastUri;
@@ -7426,7 +7426,7 @@ var require_index_umd = __commonJS({
 });
 
 // src/server.ts
-var import_node_fs2 = require("node:fs");
+var import_node_fs3 = require("node:fs");
 
 // node_modules/zod/v3/external.js
 var external_exports = {};
@@ -7906,8 +7906,8 @@ function getErrorMap() {
 
 // node_modules/zod/v3/helpers/parseUtil.js
 var makeIssue = (params) => {
-  const { data, path: path2, errorMaps, issueData } = params;
-  const fullPath = [...path2, ...issueData.path || []];
+  const { data, path: path3, errorMaps, issueData } = params;
+  const fullPath = [...path3, ...issueData.path || []];
   const fullIssue = {
     ...issueData,
     path: fullPath
@@ -8023,11 +8023,11 @@ var errorUtil;
 
 // node_modules/zod/v3/types.js
 var ParseInputLazyPath = class {
-  constructor(parent, value, path2, key) {
+  constructor(parent, value, path3, key) {
     this._cachedPath = [];
     this.parent = parent;
     this.data = value;
-    this._path = path2;
+    this._path = path3;
     this._key = key;
   }
   get path() {
@@ -11664,10 +11664,10 @@ function assignProp(target, prop, value) {
     configurable: true
   });
 }
-function getElementAtPath(obj, path2) {
-  if (!path2)
+function getElementAtPath(obj, path3) {
+  if (!path3)
     return obj;
-  return path2.reduce((acc, key) => acc?.[key], obj);
+  return path3.reduce((acc, key) => acc?.[key], obj);
 }
 function promiseAllObject(promisesObj) {
   const keys = Object.keys(promisesObj);
@@ -11987,11 +11987,11 @@ function aborted(x, startIndex = 0) {
   }
   return false;
 }
-function prefixIssues(path2, issues) {
+function prefixIssues(path3, issues) {
   return issues.map((iss) => {
     var _a;
     (_a = iss).path ?? (_a.path = []);
-    iss.path.unshift(path2);
+    iss.path.unshift(path3);
     return iss;
   });
 }
@@ -14843,28 +14843,28 @@ var JSONSchemaGenerator = class {
           }
           case "file": {
             const json = _json;
-            const file = {
+            const file2 = {
               type: "string",
               format: "binary",
               contentEncoding: "binary"
             };
             const { minimum, maximum, mime } = schema._zod.bag;
             if (minimum !== void 0)
-              file.minLength = minimum;
+              file2.minLength = minimum;
             if (maximum !== void 0)
-              file.maxLength = maximum;
+              file2.maxLength = maximum;
             if (mime) {
               if (mime.length === 1) {
-                file.contentMediaType = mime[0];
-                Object.assign(json, file);
+                file2.contentMediaType = mime[0];
+                Object.assign(json, file2);
               } else {
                 json.anyOf = mime.map((m) => {
-                  const mFile = { ...file, contentMediaType: m };
+                  const mFile = { ...file2, contentMediaType: m };
                   return mFile;
                 });
               }
             } else {
-              Object.assign(json, file);
+              Object.assign(json, file2);
             }
             break;
           }
@@ -20649,6 +20649,321 @@ var StdioServerTransport = class {
   }
 };
 
+// src/update-notice.ts
+var import_node_fs2 = require("node:fs");
+var import_node_path2 = __toESM(require("node:path"), 1);
+
+// src/state.ts
+var import_node_crypto = require("node:crypto");
+var import_node_child_process = require("node:child_process");
+var import_node_fs = require("node:fs");
+var import_node_os = __toESM(require("node:os"), 1);
+var import_node_path = __toESM(require("node:path"), 1);
+function homeDir() {
+  return process.env.HANDOFF_HUB_HOME ?? import_node_path.default.join(import_node_os.default.homedir(), ".handoff-hub");
+}
+function defaultRelayUrl() {
+  const FALLBACK = "https://handoff-hub-relay.dhruvanand2617.workers.dev";
+  const fromEnv = process.env.HANDOFF_HUB_RELAY_URL;
+  if (!fromEnv) {
+    return FALLBACK;
+  }
+  try {
+    new URL(fromEnv);
+    return fromEnv;
+  } catch {
+    return FALLBACK;
+  }
+}
+function sessionsDir() {
+  return import_node_path.default.join(homeDir(), "sessions");
+}
+function stateFile(cwd, sessionId) {
+  const key = sessionId ? `session\0${sessionId}` : cwd;
+  const hash = (0, import_node_crypto.createHash)("sha256").update(key).digest("hex").slice(0, 16);
+  return import_node_path.default.join(sessionsDir(), `${hash}.json`);
+}
+function cwdSessionStateFile(cwd, sessionId) {
+  const hash = (0, import_node_crypto.createHash)("sha256").update(`${cwd}\0${sessionId}`).digest("hex").slice(0, 16);
+  return import_node_path.default.join(sessionsDir(), `${hash}.json`);
+}
+function fallbackSessionId() {
+  return `p${process.ppid}`;
+}
+var startCache = /* @__PURE__ */ new Map();
+function processStart(pid) {
+  if (startCache.has(pid)) return startCache.get(pid);
+  let start = null;
+  try {
+    start = (0, import_node_child_process.execFileSync)("ps", ["-o", "lstart=", "-p", String(pid)], { encoding: "utf8", timeout: 2e3 }).trim() || null;
+  } catch {
+    start = null;
+  }
+  startCache.set(pid, start);
+  return start;
+}
+function fallbackPid(sessionId) {
+  const m = sessionId ? /^p(\d+)$/.exec(sessionId) : null;
+  return m ? Number(m[1]) : null;
+}
+function pointerFile(claudePid) {
+  return import_node_path.default.join(sessionsDir(), `pid-${claudePid}.session`);
+}
+function writeSessionPointer(claudePid, sessionId) {
+  try {
+    (0, import_node_fs.mkdirSync)(sessionsDir(), { recursive: true, mode: 448 });
+    (0, import_node_fs.writeFileSync)(pointerFile(claudePid), sessionId, { mode: 384 });
+  } catch {
+  }
+}
+function legacyStateFile(cwd) {
+  return stateFile(cwd);
+}
+function normaliseState(parsed) {
+  const { partner, ...rest } = parsed;
+  const peers = rest.peers ?? {};
+  if (partner && !(partner.id in peers)) {
+    peers[partner.id] = { name: partner.name, role: partner.role };
+  }
+  return { ...rest, peers };
+}
+function viewerUrl(relayUrl, pairingId, viewToken) {
+  const override = process.env.HANDOFF_HUB_VIEWER_URL;
+  const base = override ? override.replace(/\/+$/, "") : new URL(relayUrl).origin;
+  return `${base}/room/${encodeURIComponent(pairingId)}?as=${encodeURIComponent(viewToken)}`;
+}
+function readStateFile(file2) {
+  if (!(0, import_node_fs.existsSync)(file2)) {
+    return null;
+  }
+  try {
+    const raw = (0, import_node_fs.readFileSync)(file2, "utf8");
+    return normaliseState(JSON.parse(raw));
+  } catch {
+    return null;
+  }
+}
+function ownerChanged(state, sessionId) {
+  const pid = fallbackPid(sessionId);
+  if (pid === null || state.claudePid === void 0) return false;
+  if (state.claudePid !== pid) return true;
+  if (!state.claudeStart) return false;
+  const now = processStart(pid);
+  return now !== null && now !== state.claudeStart;
+}
+function loadState(cwd, sessionId) {
+  const direct = readStateFile(stateFile(cwd, sessionId));
+  if (direct && ownerChanged(direct, sessionId)) {
+    safeUnlink(stateFile(cwd, sessionId));
+    return null;
+  }
+  if (direct || !sessionId) {
+    return direct;
+  }
+  const oldFile = cwdSessionStateFile(cwd, sessionId);
+  const old = readStateFile(oldFile);
+  if (old && !ownerChanged(old, sessionId)) {
+    saveState(cwd, old, sessionId);
+    safeUnlink(oldFile);
+    return old;
+  }
+  const legacy = readStateFile(legacyStateFile(cwd));
+  if (!legacy) {
+    return null;
+  }
+  saveState(cwd, legacy, sessionId);
+  try {
+    (0, import_node_fs.unlinkSync)(legacyStateFile(cwd));
+  } catch {
+  }
+  return legacy;
+}
+function ensureSessionsDir() {
+  const dir = sessionsDir();
+  (0, import_node_fs.mkdirSync)(dir, { recursive: true, mode: 448 });
+  try {
+    (0, import_node_fs.chmodSync)(dir, 448);
+  } catch {
+  }
+}
+function saveState(cwd, state, sessionId) {
+  const file2 = stateFile(cwd, sessionId);
+  ensureSessionsDir();
+  const fbPid = fallbackPid(sessionId);
+  if (fbPid !== null && state.claudePid === void 0) {
+    const start = processStart(fbPid);
+    state = { ...state, claudePid: fbPid, ...start ? { claudeStart: start } : {} };
+  }
+  const tmp = `${file2}.${process.pid}.${Date.now()}.tmp`;
+  (0, import_node_fs.writeFileSync)(tmp, JSON.stringify(state, null, 2), { mode: 384 });
+  (0, import_node_fs.renameSync)(tmp, file2);
+}
+function isAlive(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+function acquireLock(cwd, kind = "main", sessionId) {
+  const file2 = stateFile(cwd, sessionId);
+  const lockFile = kind === "main" ? `${file2}.lock` : `${file2}.${kind}.lock`;
+  ensureSessionsDir();
+  const ownPid = String(process.pid);
+  const release = () => {
+    try {
+      if ((0, import_node_fs.readFileSync)(lockFile, "utf8").trim() === ownPid) {
+        (0, import_node_fs.unlinkSync)(lockFile);
+      }
+    } catch {
+    }
+  };
+  const owned = { owned: true, release };
+  try {
+    (0, import_node_fs.writeFileSync)(lockFile, ownPid, { flag: "wx" });
+    return owned;
+  } catch {
+  }
+  const readPid = () => {
+    try {
+      const n = parseInt((0, import_node_fs.readFileSync)(lockFile, "utf8").trim(), 10);
+      return Number.isNaN(n) ? null : n;
+    } catch {
+      return null;
+    }
+  };
+  const existingPid = readPid();
+  if (existingPid !== null && isAlive(existingPid)) {
+    return { owned: false, release: () => {
+    } };
+  }
+  if (existingPid === null) {
+    try {
+      if (Date.now() - (0, import_node_fs.statSync)(lockFile).mtimeMs < 2e3) {
+        return { owned: false, release: () => {
+        } };
+      }
+    } catch {
+    }
+  }
+  const takeover = `${lockFile}.takeover`;
+  try {
+    if (Date.now() - (0, import_node_fs.statSync)(takeover).mtimeMs > 1e4) safeUnlink(takeover);
+  } catch {
+  }
+  try {
+    (0, import_node_fs.writeFileSync)(takeover, ownPid, { flag: "wx", mode: 384 });
+  } catch {
+    return { owned: false, release: () => {
+    } };
+  }
+  try {
+    if ((0, import_node_fs.existsSync)(lockFile)) {
+      if (readPid() !== existingPid) {
+        return { owned: false, release: () => {
+        } };
+      }
+      safeUnlink(lockFile);
+    }
+    try {
+      (0, import_node_fs.writeFileSync)(lockFile, ownPid, { flag: "wx", mode: 384 });
+      return owned;
+    } catch {
+      return { owned: false, release: () => {
+      } };
+    }
+  } finally {
+    safeUnlink(takeover);
+  }
+}
+function safeUnlink(file2) {
+  try {
+    (0, import_node_fs.unlinkSync)(file2);
+  } catch {
+  }
+}
+var HOUR_MS = 60 * 60 * 1e3;
+var DAY_MS = 24 * HOUR_MS;
+function pruneSessions(now = Date.now()) {
+  try {
+    const dir = sessionsDir();
+    for (const name of (0, import_node_fs.readdirSync)(dir)) {
+      const file2 = import_node_path.default.join(dir, name);
+      try {
+        const mtime = (0, import_node_fs.statSync)(file2).mtimeMs;
+        if (name.endsWith(".tmp")) {
+          if (now - mtime > HOUR_MS) safeUnlink(file2);
+        } else if (name.endsWith(".lock")) {
+          const pid = parseInt((0, import_node_fs.readFileSync)(file2, "utf8").trim(), 10);
+          if (Number.isNaN(pid) || !isAlive(pid)) safeUnlink(file2);
+        } else if (name.endsWith(".session")) {
+          const pid = parseInt(name.slice("pid-".length), 10);
+          if (Number.isNaN(pid) || !isAlive(pid)) safeUnlink(file2);
+        } else if (name.endsWith(".json")) {
+          if ((0, import_node_fs.existsSync)(`${file2}.lock`) && isLockLive(`${file2}.lock`)) continue;
+          const state = readStateFile(file2);
+          const owner = state?.claudePid;
+          const age = now - mtime;
+          if (owner !== void 0 && !isAlive(owner) && age > 7 * DAY_MS || age > 30 * DAY_MS) {
+            safeUnlink(file2);
+          }
+        }
+      } catch {
+      }
+    }
+  } catch {
+  }
+}
+function isLockLive(lockFile) {
+  try {
+    const pid = parseInt((0, import_node_fs.readFileSync)(lockFile, "utf8").trim(), 10);
+    return !Number.isNaN(pid) && isAlive(pid);
+  } catch {
+    return false;
+  }
+}
+
+// src/update-notice.ts
+var PLUGIN_VERSION = true ? "0.3.18" : "dev";
+var UPDATE_COMMAND = "claude plugin marketplace update handoff-hub && claude plugin uninstall handoff-hub@handoff-hub && claude plugin install handoff-hub@handoff-hub";
+var VERSION_HEADER = "x-hh-plugin-version";
+var UPDATE_HEADER = "x-hh-update-available";
+var parse3 = (v) => {
+  const m = typeof v === "string" ? /^(\d{1,6})\.(\d{1,6})\.(\d{1,6})/.exec(v.trim()) : null;
+  return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : null;
+};
+function isOlder(a, b) {
+  const x = parse3(a);
+  const y = parse3(b);
+  if (!x || !y) return false;
+  for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return x[i] < y[i];
+  return false;
+}
+function versionHeaders(current = PLUGIN_VERSION) {
+  return parse3(current) ? { [VERSION_HEADER]: current } : {};
+}
+var file = () => import_node_path2.default.join(homeDir(), "update-available.json");
+function noteRelayHeaders(headers, current = PLUGIN_VERSION) {
+  try {
+    const latest = headers.get(UPDATE_HEADER);
+    if (!latest || !parse3(latest) || !isOlder(current, latest)) return;
+    (0, import_node_fs2.mkdirSync)(homeDir(), { recursive: true, mode: 448 });
+    (0, import_node_fs2.writeFileSync)(file(), JSON.stringify({ latest }), { mode: 384 });
+  } catch {
+  }
+}
+function updateNotice(current = PLUGIN_VERSION) {
+  try {
+    if (!(0, import_node_fs2.existsSync)(file())) return null;
+    const { latest } = JSON.parse((0, import_node_fs2.readFileSync)(file(), "utf8"));
+    if (!isOlder(current, latest)) return null;
+    return `Handoff Hub ${latest} is available (you have ${current}). Tell the user to update: run \`${UPDATE_COMMAND}\` in a terminal, then restart Claude Code.`;
+  } catch {
+    return null;
+  }
+}
+
 // src/relay-client.ts
 var RelayError = class extends Error {
   constructor(status, code, body) {
@@ -20702,7 +21017,7 @@ var RelayClient = class {
         }
       }
     }
-    const headers = {};
+    const headers = { ...versionHeaders() };
     if (opts.body !== void 0) {
       headers["content-type"] = "application/json";
     }
@@ -20715,6 +21030,7 @@ var RelayClient = class {
       body: opts.body !== void 0 ? JSON.stringify(opts.body) : void 0,
       signal: AbortSignal.timeout(opts.timeoutMs ?? REQUEST_TIMEOUT_MS)
     });
+    noteRelayHeaders(res.headers);
     if (!res.ok) {
       let body = null;
       try {
@@ -20789,7 +21105,7 @@ var RelayClient = class {
       };
       const timer = setTimeout(() => done(null), WS_OPEN_TIMEOUT_MS);
       try {
-        ws = new Ctor(url.toString(), { headers: { authorization: `Bearer ${this.token}` } });
+        ws = new Ctor(url.toString(), { headers: { authorization: `Bearer ${this.token}`, ...versionHeaders() } });
       } catch {
         done(null);
         return;
@@ -20978,7 +21294,7 @@ var RelayClient = class {
       if (!lastEventId) {
         url.searchParams.set("after_seq", String(afterSeq));
       }
-      const headers = { accept: "text/event-stream" };
+      const headers = { accept: "text/event-stream", ...versionHeaders() };
       if (this.token) {
         headers["authorization"] = `Bearer ${this.token}`;
       }
@@ -20993,6 +21309,7 @@ var RelayClient = class {
       try {
         armIdle();
         const res = await fetch(url, { headers, signal: controller.signal });
+        noteRelayHeaders(res.headers);
         if (res.status === 401 || res.status === 404) {
           closed = true;
           onUnpaired();
@@ -21089,277 +21406,6 @@ var RelayClient = class {
     };
   }
 };
-
-// src/state.ts
-var import_node_crypto = require("node:crypto");
-var import_node_child_process = require("node:child_process");
-var import_node_fs = require("node:fs");
-var import_node_os = __toESM(require("node:os"), 1);
-var import_node_path = __toESM(require("node:path"), 1);
-function homeDir() {
-  return process.env.HANDOFF_HUB_HOME ?? import_node_path.default.join(import_node_os.default.homedir(), ".handoff-hub");
-}
-function defaultRelayUrl() {
-  const FALLBACK = "https://handoff-hub-relay.dhruvanand2617.workers.dev";
-  const fromEnv = process.env.HANDOFF_HUB_RELAY_URL;
-  if (!fromEnv) {
-    return FALLBACK;
-  }
-  try {
-    new URL(fromEnv);
-    return fromEnv;
-  } catch {
-    return FALLBACK;
-  }
-}
-function sessionsDir() {
-  return import_node_path.default.join(homeDir(), "sessions");
-}
-function stateFile(cwd, sessionId) {
-  const key = sessionId ? `session\0${sessionId}` : cwd;
-  const hash = (0, import_node_crypto.createHash)("sha256").update(key).digest("hex").slice(0, 16);
-  return import_node_path.default.join(sessionsDir(), `${hash}.json`);
-}
-function cwdSessionStateFile(cwd, sessionId) {
-  const hash = (0, import_node_crypto.createHash)("sha256").update(`${cwd}\0${sessionId}`).digest("hex").slice(0, 16);
-  return import_node_path.default.join(sessionsDir(), `${hash}.json`);
-}
-function fallbackSessionId() {
-  return `p${process.ppid}`;
-}
-var startCache = /* @__PURE__ */ new Map();
-function processStart(pid) {
-  if (startCache.has(pid)) return startCache.get(pid);
-  let start = null;
-  try {
-    start = (0, import_node_child_process.execFileSync)("ps", ["-o", "lstart=", "-p", String(pid)], { encoding: "utf8", timeout: 2e3 }).trim() || null;
-  } catch {
-    start = null;
-  }
-  startCache.set(pid, start);
-  return start;
-}
-function fallbackPid(sessionId) {
-  const m = sessionId ? /^p(\d+)$/.exec(sessionId) : null;
-  return m ? Number(m[1]) : null;
-}
-function pointerFile(claudePid) {
-  return import_node_path.default.join(sessionsDir(), `pid-${claudePid}.session`);
-}
-function writeSessionPointer(claudePid, sessionId) {
-  try {
-    (0, import_node_fs.mkdirSync)(sessionsDir(), { recursive: true, mode: 448 });
-    (0, import_node_fs.writeFileSync)(pointerFile(claudePid), sessionId, { mode: 384 });
-  } catch {
-  }
-}
-function legacyStateFile(cwd) {
-  return stateFile(cwd);
-}
-function normaliseState(parsed) {
-  const { partner, ...rest } = parsed;
-  const peers = rest.peers ?? {};
-  if (partner && !(partner.id in peers)) {
-    peers[partner.id] = { name: partner.name, role: partner.role };
-  }
-  return { ...rest, peers };
-}
-function viewerUrl(relayUrl, pairingId, viewToken) {
-  const override = process.env.HANDOFF_HUB_VIEWER_URL;
-  const base = override ? override.replace(/\/+$/, "") : new URL(relayUrl).origin;
-  return `${base}/room/${encodeURIComponent(pairingId)}?as=${encodeURIComponent(viewToken)}`;
-}
-function readStateFile(file) {
-  if (!(0, import_node_fs.existsSync)(file)) {
-    return null;
-  }
-  try {
-    const raw = (0, import_node_fs.readFileSync)(file, "utf8");
-    return normaliseState(JSON.parse(raw));
-  } catch {
-    return null;
-  }
-}
-function ownerChanged(state, sessionId) {
-  const pid = fallbackPid(sessionId);
-  if (pid === null || state.claudePid === void 0) return false;
-  if (state.claudePid !== pid) return true;
-  if (!state.claudeStart) return false;
-  const now = processStart(pid);
-  return now !== null && now !== state.claudeStart;
-}
-function loadState(cwd, sessionId) {
-  const direct = readStateFile(stateFile(cwd, sessionId));
-  if (direct && ownerChanged(direct, sessionId)) {
-    safeUnlink(stateFile(cwd, sessionId));
-    return null;
-  }
-  if (direct || !sessionId) {
-    return direct;
-  }
-  const oldFile = cwdSessionStateFile(cwd, sessionId);
-  const old = readStateFile(oldFile);
-  if (old && !ownerChanged(old, sessionId)) {
-    saveState(cwd, old, sessionId);
-    safeUnlink(oldFile);
-    return old;
-  }
-  const legacy = readStateFile(legacyStateFile(cwd));
-  if (!legacy) {
-    return null;
-  }
-  saveState(cwd, legacy, sessionId);
-  try {
-    (0, import_node_fs.unlinkSync)(legacyStateFile(cwd));
-  } catch {
-  }
-  return legacy;
-}
-function ensureSessionsDir() {
-  const dir = sessionsDir();
-  (0, import_node_fs.mkdirSync)(dir, { recursive: true, mode: 448 });
-  try {
-    (0, import_node_fs.chmodSync)(dir, 448);
-  } catch {
-  }
-}
-function saveState(cwd, state, sessionId) {
-  const file = stateFile(cwd, sessionId);
-  ensureSessionsDir();
-  const fbPid = fallbackPid(sessionId);
-  if (fbPid !== null && state.claudePid === void 0) {
-    const start = processStart(fbPid);
-    state = { ...state, claudePid: fbPid, ...start ? { claudeStart: start } : {} };
-  }
-  const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
-  (0, import_node_fs.writeFileSync)(tmp, JSON.stringify(state, null, 2), { mode: 384 });
-  (0, import_node_fs.renameSync)(tmp, file);
-}
-function isAlive(pid) {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch {
-    return false;
-  }
-}
-function acquireLock(cwd, kind = "main", sessionId) {
-  const file = stateFile(cwd, sessionId);
-  const lockFile = kind === "main" ? `${file}.lock` : `${file}.${kind}.lock`;
-  ensureSessionsDir();
-  const ownPid = String(process.pid);
-  const release = () => {
-    try {
-      if ((0, import_node_fs.readFileSync)(lockFile, "utf8").trim() === ownPid) {
-        (0, import_node_fs.unlinkSync)(lockFile);
-      }
-    } catch {
-    }
-  };
-  const owned = { owned: true, release };
-  try {
-    (0, import_node_fs.writeFileSync)(lockFile, ownPid, { flag: "wx" });
-    return owned;
-  } catch {
-  }
-  const readPid = () => {
-    try {
-      const n = parseInt((0, import_node_fs.readFileSync)(lockFile, "utf8").trim(), 10);
-      return Number.isNaN(n) ? null : n;
-    } catch {
-      return null;
-    }
-  };
-  const existingPid = readPid();
-  if (existingPid !== null && isAlive(existingPid)) {
-    return { owned: false, release: () => {
-    } };
-  }
-  if (existingPid === null) {
-    try {
-      if (Date.now() - (0, import_node_fs.statSync)(lockFile).mtimeMs < 2e3) {
-        return { owned: false, release: () => {
-        } };
-      }
-    } catch {
-    }
-  }
-  const takeover = `${lockFile}.takeover`;
-  try {
-    if (Date.now() - (0, import_node_fs.statSync)(takeover).mtimeMs > 1e4) safeUnlink(takeover);
-  } catch {
-  }
-  try {
-    (0, import_node_fs.writeFileSync)(takeover, ownPid, { flag: "wx", mode: 384 });
-  } catch {
-    return { owned: false, release: () => {
-    } };
-  }
-  try {
-    if ((0, import_node_fs.existsSync)(lockFile)) {
-      if (readPid() !== existingPid) {
-        return { owned: false, release: () => {
-        } };
-      }
-      safeUnlink(lockFile);
-    }
-    try {
-      (0, import_node_fs.writeFileSync)(lockFile, ownPid, { flag: "wx", mode: 384 });
-      return owned;
-    } catch {
-      return { owned: false, release: () => {
-      } };
-    }
-  } finally {
-    safeUnlink(takeover);
-  }
-}
-function safeUnlink(file) {
-  try {
-    (0, import_node_fs.unlinkSync)(file);
-  } catch {
-  }
-}
-var HOUR_MS = 60 * 60 * 1e3;
-var DAY_MS = 24 * HOUR_MS;
-function pruneSessions(now = Date.now()) {
-  try {
-    const dir = sessionsDir();
-    for (const name of (0, import_node_fs.readdirSync)(dir)) {
-      const file = import_node_path.default.join(dir, name);
-      try {
-        const mtime = (0, import_node_fs.statSync)(file).mtimeMs;
-        if (name.endsWith(".tmp")) {
-          if (now - mtime > HOUR_MS) safeUnlink(file);
-        } else if (name.endsWith(".lock")) {
-          const pid = parseInt((0, import_node_fs.readFileSync)(file, "utf8").trim(), 10);
-          if (Number.isNaN(pid) || !isAlive(pid)) safeUnlink(file);
-        } else if (name.endsWith(".session")) {
-          const pid = parseInt(name.slice("pid-".length), 10);
-          if (Number.isNaN(pid) || !isAlive(pid)) safeUnlink(file);
-        } else if (name.endsWith(".json")) {
-          if ((0, import_node_fs.existsSync)(`${file}.lock`) && isLockLive(`${file}.lock`)) continue;
-          const state = readStateFile(file);
-          const owner = state?.claudePid;
-          const age = now - mtime;
-          if (owner !== void 0 && !isAlive(owner) && age > 7 * DAY_MS || age > 30 * DAY_MS) {
-            safeUnlink(file);
-          }
-        }
-      } catch {
-      }
-    }
-  } catch {
-  }
-}
-function isLockLive(lockFile) {
-  try {
-    const pid = parseInt((0, import_node_fs.readFileSync)(lockFile, "utf8").trim(), 10);
-    return !Number.isNaN(pid) && isAlive(pid);
-  } catch {
-    return false;
-  }
-}
 
 // src/ids.ts
 var import_ulid = __toESM(require_index_umd(), 1);
@@ -21754,6 +21800,13 @@ function relayErrorMessage(err) {
   }
   if (err.code === "already_answered") {
     return "That question already has your answer (or, in a two-member room, an answer). To change it, call reply again with supersedes set to your earlier reply's msg_id.";
+  }
+  if (err.code === "update_required") {
+    const cmd = err.body && typeof err.body === "object" ? err.body.update : void 0;
+    return `This Handoff Hub plugin is too old for the relay. Tell the user to update it: ${typeof cmd === "string" ? cmd : "claude plugin marketplace update handoff-hub, then reinstall the plugin"}.`;
+  }
+  if (err.code === "send_locked") {
+    return "The user limited who you may send to from the room page, so this recipient is not allowed. Send only to the member they chose (leave the recipient empty to use it), or ask the user to change it on the room page.";
   }
   if (err.code === "secret_detected") {
     return "The relay refused this text because it looks like it contains a secret (API key, token, password or private key). Remove or mask it, then send again.";
@@ -22541,6 +22594,7 @@ function launchedWithChannel(startPid = process.pid, lookup = psLookup) {
 
 // src/server.ts
 var import_meta = {};
+var updateNoticeSent = false;
 var CAPABILITIES = {
   tools: {},
   experimental: { "claude/channel": {} }
@@ -22597,7 +22651,7 @@ function createServer(opts = {}) {
   function cleanupUnpaired() {
     closed = true;
     try {
-      (0, import_node_fs2.rmSync)(stateFile(cwd, sessionId), { force: true });
+      (0, import_node_fs3.rmSync)(stateFile(cwd, sessionId), { force: true });
     } catch {
     }
     state = null;
@@ -22674,7 +22728,11 @@ function createServer(opts = {}) {
     }
     const parsed = tool.inputSchema.parse(request.params.arguments ?? {});
     const text = await tool.handler(parsed);
-    return { content: [{ type: "text", text }] };
+    const notice = updateNoticeSent ? null : updateNotice();
+    if (notice) updateNoticeSent = true;
+    return { content: [{ type: "text", text: notice ? `${text}
+
+${notice}` : text }] };
   });
   server.oninitialized = () => {
     const caps = server.getClientCapabilities();

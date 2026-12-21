@@ -21,9 +21,13 @@
 import { build } from 'esbuild';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
+import { readFileSync } from 'node:fs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.join(here, '..');
+
+// plugin.json is the one place the version lives; bake it into every bundle.
+const pluginVersion = JSON.parse(readFileSync(path.join(root, 'plugin/.claude-plugin/plugin.json'), 'utf8')).version;
 
 const entries = [
   { in: path.join(root, 'plugin/entry.ts'), out: path.join(root, 'plugin/dist/server.js') },
@@ -57,6 +61,7 @@ for (const entry of entries) {
     format: 'cjs',
     target: 'node18',
     sourcemap: false,
+    define: { __PLUGIN_VERSION__: JSON.stringify(pluginVersion) },
     logLevel: 'info',
   });
 }

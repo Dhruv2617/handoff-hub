@@ -6,6 +6,7 @@ import { loadState, resolveHookSessionId } from '../../src/state.js';
 import type { Message } from '../../src/schema.js';
 import { sanitizeName } from '../../src/format.js';
 import { activeWaits } from '../../src/incoming.js';
+import { updateNotice } from '../../src/update-notice.js';
 
 function readStdin(): Promise<string> {
   return new Promise((resolve) => {
@@ -28,12 +29,16 @@ async function main(): Promise<void> {
   const raw = await readStdin();
   const input = JSON.parse(raw) as { cwd?: string; session_id?: string };
   const cwd = input.cwd;
+  // A newer plugin exists: tell the user at session start, paired or not.
+  const notice = updateNotice();
   if (!cwd) {
+    if (notice) process.stdout.write(`Handoff Hub: ${notice}`);
     return;
   }
 
   const state = loadState(cwd, resolveHookSessionId(cwd, input.session_id));
   if (!state || Object.keys(state.peers).length === 0) {
+    if (notice) process.stdout.write(`Handoff Hub: ${notice}`);
     return;
   }
 
@@ -52,6 +57,7 @@ async function main(): Promise<void> {
     'Call inbox() to read.',
   ];
 
+  if (notice) lines.push(notice);
   process.stdout.write(lines.join(' '));
 }
 

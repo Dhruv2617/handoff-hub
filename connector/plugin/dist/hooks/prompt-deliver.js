@@ -24,8 +24,8 @@ var __toESM = (mod, isNodeMode, target) => (target = mod != null ? __create(__ge
 ));
 
 // plugin/hooks/prompt-deliver.ts
-var import_node_fs3 = require("node:fs");
-var import_node_path3 = __toESM(require("node:path"));
+var import_node_fs4 = require("node:fs");
+var import_node_path4 = __toESM(require("node:path"));
 
 // src/state.ts
 var import_node_crypto = require("node:crypto");
@@ -120,12 +120,12 @@ function normaliseState(parsed) {
   }
   return { ...rest, peers };
 }
-function readStateFile(file) {
-  if (!(0, import_node_fs.existsSync)(file)) {
+function readStateFile(file2) {
+  if (!(0, import_node_fs.existsSync)(file2)) {
     return null;
   }
   try {
-    const raw = (0, import_node_fs.readFileSync)(file, "utf8");
+    const raw = (0, import_node_fs.readFileSync)(file2, "utf8");
     return normaliseState(JSON.parse(raw));
   } catch {
     return null;
@@ -175,16 +175,16 @@ function ensureSessionsDir() {
   }
 }
 function saveState(cwd, state, sessionId) {
-  const file = stateFile(cwd, sessionId);
+  const file2 = stateFile(cwd, sessionId);
   ensureSessionsDir();
   const fbPid = fallbackPid(sessionId);
   if (fbPid !== null && state.claudePid === void 0) {
     const start = processStart(fbPid);
     state = { ...state, claudePid: fbPid, ...start ? { claudeStart: start } : {} };
   }
-  const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
+  const tmp = `${file2}.${process.pid}.${Date.now()}.tmp`;
   (0, import_node_fs.writeFileSync)(tmp, JSON.stringify(state, null, 2), { mode: 384 });
-  (0, import_node_fs.renameSync)(tmp, file);
+  (0, import_node_fs.renameSync)(tmp, file2);
 }
 function isAlive(pid) {
   try {
@@ -195,8 +195,8 @@ function isAlive(pid) {
   }
 }
 function acquireLock(cwd, kind = "main", sessionId) {
-  const file = stateFile(cwd, sessionId);
-  const lockFile = kind === "main" ? `${file}.lock` : `${file}.${kind}.lock`;
+  const file2 = stateFile(cwd, sessionId);
+  const lockFile = kind === "main" ? `${file2}.lock` : `${file2}.${kind}.lock`;
   ensureSessionsDir();
   const ownPid = String(process.pid);
   const release = () => {
@@ -265,14 +265,45 @@ function acquireLock(cwd, kind = "main", sessionId) {
     safeUnlink(takeover);
   }
 }
-function safeUnlink(file) {
+function safeUnlink(file2) {
   try {
-    (0, import_node_fs.unlinkSync)(file);
+    (0, import_node_fs.unlinkSync)(file2);
   } catch {
   }
 }
 var HOUR_MS = 60 * 60 * 1e3;
 var DAY_MS = 24 * HOUR_MS;
+
+// src/update-notice.ts
+var import_node_fs2 = require("node:fs");
+var import_node_path2 = __toESM(require("node:path"), 1);
+var PLUGIN_VERSION = true ? "0.3.18" : "dev";
+var VERSION_HEADER = "x-hh-plugin-version";
+var UPDATE_HEADER = "x-hh-update-available";
+var parse = (v) => {
+  const m = typeof v === "string" ? /^(\d{1,6})\.(\d{1,6})\.(\d{1,6})/.exec(v.trim()) : null;
+  return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : null;
+};
+function isOlder(a, b) {
+  const x = parse(a);
+  const y = parse(b);
+  if (!x || !y) return false;
+  for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return x[i] < y[i];
+  return false;
+}
+function versionHeaders(current = PLUGIN_VERSION) {
+  return parse(current) ? { [VERSION_HEADER]: current } : {};
+}
+var file = () => import_node_path2.default.join(homeDir(), "update-available.json");
+function noteRelayHeaders(headers, current = PLUGIN_VERSION) {
+  try {
+    const latest = headers.get(UPDATE_HEADER);
+    if (!latest || !parse(latest) || !isOlder(current, latest)) return;
+    (0, import_node_fs2.mkdirSync)(homeDir(), { recursive: true, mode: 448 });
+    (0, import_node_fs2.writeFileSync)(file(), JSON.stringify({ latest }), { mode: 384 });
+  } catch {
+  }
+}
 
 // src/relay-client.ts
 var RelayError = class extends Error {
@@ -327,7 +358,7 @@ var RelayClient = class {
         }
       }
     }
-    const headers = {};
+    const headers = { ...versionHeaders() };
     if (opts.body !== void 0) {
       headers["content-type"] = "application/json";
     }
@@ -340,6 +371,7 @@ var RelayClient = class {
       body: opts.body !== void 0 ? JSON.stringify(opts.body) : void 0,
       signal: AbortSignal.timeout(opts.timeoutMs ?? REQUEST_TIMEOUT_MS)
     });
+    noteRelayHeaders(res.headers);
     if (!res.ok) {
       let body = null;
       try {
@@ -414,7 +446,7 @@ var RelayClient = class {
       };
       const timer = setTimeout(() => done(null), WS_OPEN_TIMEOUT_MS);
       try {
-        ws = new Ctor(url.toString(), { headers: { authorization: `Bearer ${this.token}` } });
+        ws = new Ctor(url.toString(), { headers: { authorization: `Bearer ${this.token}`, ...versionHeaders() } });
       } catch {
         done(null);
         return;
@@ -603,7 +635,7 @@ var RelayClient = class {
       if (!lastEventId) {
         url.searchParams.set("after_seq", String(afterSeq));
       }
-      const headers = { accept: "text/event-stream" };
+      const headers = { accept: "text/event-stream", ...versionHeaders() };
       if (this.token) {
         headers["authorization"] = `Bearer ${this.token}`;
       }
@@ -618,6 +650,7 @@ var RelayClient = class {
       try {
         armIdle();
         const res = await fetch(url, { headers, signal: controller.signal });
+        noteRelayHeaders(res.headers);
         if (res.status === 401 || res.status === 404) {
           closed = true;
           onUnpaired();
@@ -716,9 +749,9 @@ var RelayClient = class {
 };
 
 // src/deliver.ts
-var import_node_fs2 = require("node:fs");
+var import_node_fs3 = require("node:fs");
 var import_node_crypto2 = require("node:crypto");
-var import_node_path2 = __toESM(require("node:path"), 1);
+var import_node_path3 = __toESM(require("node:path"), 1);
 
 // src/format.ts
 function sanitizeName(name) {
@@ -1045,12 +1078,12 @@ function fitForHook(text) {
   if (text.length <= HOOK_CHAR_BUDGET) {
     return text;
   }
-  const dir = import_node_path2.default.join(homeDir(), "inbox");
-  (0, import_node_fs2.mkdirSync)(dir, { recursive: true, mode: 448 });
+  const dir = import_node_path3.default.join(homeDir(), "inbox");
+  (0, import_node_fs3.mkdirSync)(dir, { recursive: true, mode: 448 });
   pruneInbox(dir);
-  const file = import_node_path2.default.join(dir, `${(/* @__PURE__ */ new Date()).toISOString().replace(/[:.]/g, "-")}-${(0, import_node_crypto2.randomBytes)(4).toString("hex")}.md`);
-  (0, import_node_fs2.writeFileSync)(file, text, { mode: 384 });
-  return `Handoff Hub: the room message(s) below are ${text.length} characters, too long to show here in full. The complete text is saved in ${file}. Read that whole file with the Read tool now (every part, if it is long), before you act on it or reply. Do not work from this preview alone.
+  const file2 = import_node_path3.default.join(dir, `${(/* @__PURE__ */ new Date()).toISOString().replace(/[:.]/g, "-")}-${(0, import_node_crypto2.randomBytes)(4).toString("hex")}.md`);
+  (0, import_node_fs3.writeFileSync)(file2, text, { mode: 384 });
+  return `Handoff Hub: the room message(s) below are ${text.length} characters, too long to show here in full. The complete text is saved in ${file2}. Read that whole file with the Read tool now (every part, if it is long), before you act on it or reply. Do not work from this preview alone.
 
 Preview:
 ${text.slice(0, PREVIEW_CHARS)}
@@ -1059,10 +1092,10 @@ ${text.slice(0, PREVIEW_CHARS)}
 function pruneInbox(dir) {
   try {
     const now = Date.now();
-    for (const name of (0, import_node_fs2.readdirSync)(dir)) {
-      const f = import_node_path2.default.join(dir, name);
-      if (now - (0, import_node_fs2.statSync)(f).mtimeMs > INBOX_KEEP_MS) {
-        (0, import_node_fs2.rmSync)(f, { force: true });
+    for (const name of (0, import_node_fs3.readdirSync)(dir)) {
+      const f = import_node_path3.default.join(dir, name);
+      if (now - (0, import_node_fs3.statSync)(f).mtimeMs > INBOX_KEEP_MS) {
+        (0, import_node_fs3.rmSync)(f, { force: true });
       }
     }
   } catch {
@@ -1084,9 +1117,9 @@ function readStdin() {
 function log(sessionId, event) {
   try {
     const dir = homeDir();
-    (0, import_node_fs3.mkdirSync)(dir, { recursive: true });
+    (0, import_node_fs4.mkdirSync)(dir, { recursive: true });
     const who = (sessionId ?? "nosession").slice(0, 8);
-    (0, import_node_fs3.appendFileSync)(import_node_path3.default.join(dir, "poll-wake.log"), `${(/* @__PURE__ */ new Date()).toISOString()} pid=${process.pid} s=${who} prompt: ${event}
+    (0, import_node_fs4.appendFileSync)(import_node_path4.default.join(dir, "poll-wake.log"), `${(/* @__PURE__ */ new Date()).toISOString()} pid=${process.pid} s=${who} prompt: ${event}
 `);
   } catch {
   }

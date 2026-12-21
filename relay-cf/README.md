@@ -24,7 +24,7 @@ Room DO without a lookup. Only pair codes need the Directory.
 | `HH_PAIR_RATE_PER_HOUR` | var | 30 | Per-IP pairing limit |
 | `HH_RETENTION_DAYS` | var | 30 | Rooms idle longer are purged |
 | `HH_SSE_MAX_SECONDS` | var | 300 | Max lifetime of one SSE stream (0 = unlimited). Clients reconnect with Last-Event-ID. |
-| `HH_PUBLIC_RELAY_URL` | var | Worker origin | Optional SSE base for the room page |
+| `HH_PUBLIC_RELAY_URL`, `HH_PLUGIN_LATEST`, `HH_PLUGIN_MIN` | var | Worker origin | Optional SSE base for the room page |
 
 Never put the admin token in a file. Local dev reads `.dev.vars` (gitignored).
 
@@ -103,3 +103,10 @@ In `wrangler dev`, an SSE client that disconnects was not detected by the Worker
 (`request.signal` never fired), so presence stayed online until the stream cap.
 In vitest, cancelling the reader works. Production behaviour is untested here.
 The `enable_request_signal` flag and the lifetime cap are the mitigations.
+
+## Plugin versions
+
+`HH_PLUGIN_LATEST` (newest plugin; older ones get an `X-HH-Update-Available` header) and
+`HH_PLUGIN_MIN` (oldest served; older ones get `426 update_required`) are plain vars in
+`wrangler.jsonc`. A request without `X-HH-Plugin-Version` is never refused. `/healthz` is never
+refused. See "Releasing a plugin update" in the root README.

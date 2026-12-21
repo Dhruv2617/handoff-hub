@@ -1,4 +1,5 @@
 import type { Message, Mode, SendInput } from './schema.js';
+import { noteRelayHeaders, versionHeaders } from './update-notice.js';
 
 export class RelayError extends Error {
   constructor(
@@ -91,7 +92,7 @@ export class RelayClient {
       }
     }
 
-    const headers: Record<string, string> = {};
+    const headers: Record<string, string> = { ...versionHeaders() };
     if (opts.body !== undefined) {
       headers['content-type'] = 'application/json';
     }
@@ -106,6 +107,7 @@ export class RelayClient {
       signal: AbortSignal.timeout(opts.timeoutMs ?? REQUEST_TIMEOUT_MS),
     });
 
+    noteRelayHeaders(res.headers);
     if (!res.ok) {
       let body: unknown = null;
       try {
@@ -220,7 +222,7 @@ export class RelayClient {
       };
       const timer = setTimeout(() => done(null), WS_OPEN_TIMEOUT_MS);
       try {
-        ws = new Ctor(url.toString(), { headers: { authorization: `Bearer ${this.token}` } });
+        ws = new Ctor(url.toString(), { headers: { authorization: `Bearer ${this.token}`, ...versionHeaders() } });
       } catch {
         done(null);
         return;
@@ -435,7 +437,7 @@ export class RelayClient {
       if (!lastEventId) {
         url.searchParams.set('after_seq', String(afterSeq));
       }
-      const headers: Record<string, string> = { accept: 'text/event-stream' };
+      const headers: Record<string, string> = { accept: 'text/event-stream', ...versionHeaders() };
       if (this.token) {
         headers['authorization'] = `Bearer ${this.token}`;
       }
@@ -452,6 +454,7 @@ export class RelayClient {
       try {
         armIdle();
         const res = await fetch(url, { headers, signal: controller.signal });
+        noteRelayHeaders(res.headers);
         if (res.status === 401 || res.status === 404) {
           closed = true;
           onUnpaired();

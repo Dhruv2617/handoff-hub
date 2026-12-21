@@ -37,6 +37,24 @@ Uninstalling first guarantees the newest version is installed (a plain
 session** (VS Code: reload the window). A running session keeps the old code;
 unpairing and pairing again does not reload it.
 
+## Releasing a plugin update
+
+The relay deploys on every push to `main` and everyone gets it at once; a plugin
+only changes when its user updates. So keep the relay compatible with older
+plugins: add fields and routes, never remove or rename them, make new message
+fields optional, and keep `/v1/stream` and `/v1/messages/wait` while old plugins
+are around.
+
+1. Change code, then `cd connector && npm run build:plugin` and commit `connector/plugin/dist/`.
+2. Bump `version` in `connector/plugin/.claude-plugin/plugin.json` (the one source of the version).
+3. Set `HH_PLUGIN_LATEST` in `relay-cf/wrangler.jsonc` to the new version and push to `main`.
+   Plugins behind it save a notice and tell their user, once per session, how to update.
+4. Only for a change old plugins cannot survive: raise `HH_PLUGIN_MIN`. Plugins below it get
+   `426 update_required` with the update command. Plugins from before 0.3.18 send no version
+   and are never refused, so they cannot be told to update.
+
+The connector sends `X-HH-Plugin-Version`; the relay answers `X-HH-Update-Available`.
+
 ## Use
 
 1. **Make a room.** In one session run `/handoff-hub:pair`. Claude shows a code

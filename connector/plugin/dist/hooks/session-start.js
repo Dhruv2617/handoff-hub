@@ -116,12 +116,12 @@ function normaliseState(parsed) {
   }
   return { ...rest, peers };
 }
-function readStateFile(file) {
-  if (!(0, import_node_fs.existsSync)(file)) {
+function readStateFile(file2) {
+  if (!(0, import_node_fs.existsSync)(file2)) {
     return null;
   }
   try {
-    const raw = (0, import_node_fs.readFileSync)(file, "utf8");
+    const raw = (0, import_node_fs.readFileSync)(file2, "utf8");
     return normaliseState(JSON.parse(raw));
   } catch {
     return null;
@@ -171,20 +171,20 @@ function ensureSessionsDir() {
   }
 }
 function saveState(cwd, state, sessionId) {
-  const file = stateFile(cwd, sessionId);
+  const file2 = stateFile(cwd, sessionId);
   ensureSessionsDir();
   const fbPid = fallbackPid(sessionId);
   if (fbPid !== null && state.claudePid === void 0) {
     const start = processStart(fbPid);
     state = { ...state, claudePid: fbPid, ...start ? { claudeStart: start } : {} };
   }
-  const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
+  const tmp = `${file2}.${process.pid}.${Date.now()}.tmp`;
   (0, import_node_fs.writeFileSync)(tmp, JSON.stringify(state, null, 2), { mode: 384 });
-  (0, import_node_fs.renameSync)(tmp, file);
+  (0, import_node_fs.renameSync)(tmp, file2);
 }
-function safeUnlink(file) {
+function safeUnlink(file2) {
   try {
-    (0, import_node_fs.unlinkSync)(file);
+    (0, import_node_fs.unlinkSync)(file2);
   } catch {
   }
 }
@@ -195,6 +195,34 @@ var DAY_MS = 24 * HOUR_MS;
 function sanitizeName(name) {
   const cleaned = String(name ?? "").replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, " ").replace(/[\[\]<>{}]/g, "").replace(/\s+/g, " ").trim().slice(0, 40).trim();
   return cleaned || "a room member";
+}
+
+// src/update-notice.ts
+var import_node_fs2 = require("node:fs");
+var import_node_path2 = __toESM(require("node:path"), 1);
+var PLUGIN_VERSION = true ? "0.3.18" : "dev";
+var UPDATE_COMMAND = "claude plugin marketplace update handoff-hub && claude plugin uninstall handoff-hub@handoff-hub && claude plugin install handoff-hub@handoff-hub";
+var parse = (v) => {
+  const m = typeof v === "string" ? /^(\d{1,6})\.(\d{1,6})\.(\d{1,6})/.exec(v.trim()) : null;
+  return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : null;
+};
+function isOlder(a, b) {
+  const x = parse(a);
+  const y = parse(b);
+  if (!x || !y) return false;
+  for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return x[i] < y[i];
+  return false;
+}
+var file = () => import_node_path2.default.join(homeDir(), "update-available.json");
+function updateNotice(current = PLUGIN_VERSION) {
+  try {
+    if (!(0, import_node_fs2.existsSync)(file())) return null;
+    const { latest } = JSON.parse((0, import_node_fs2.readFileSync)(file(), "utf8"));
+    if (!isOlder(current, latest)) return null;
+    return `Handoff Hub ${latest} is available (you have ${current}). Tell the user to update: run \`${UPDATE_COMMAND}\` in a terminal, then restart Claude Code.`;
+  } catch {
+    return null;
+  }
 }
 
 // src/relay-client.ts
@@ -227,11 +255,14 @@ async function main() {
   const raw = await readStdin();
   const input = JSON.parse(raw);
   const cwd = input.cwd;
+  const notice = updateNotice();
   if (!cwd) {
+    if (notice) process.stdout.write(`Handoff Hub: ${notice}`);
     return;
   }
   const state = loadState(cwd, resolveHookSessionId(cwd, input.session_id));
   if (!state || Object.keys(state.peers).length === 0) {
+    if (notice) process.stdout.write(`Handoff Hub: ${notice}`);
     return;
   }
   const unread = Object.values(state.pending);
@@ -244,6 +275,7 @@ async function main() {
     `Open questions you asked: ${openQuestionIds.length > 0 ? openQuestionIds.join(", ") : "none"}.`,
     "Call inbox() to read."
   ];
+  if (notice) lines.push(notice);
   process.stdout.write(lines.join(" "));
 }
 function flushThenExit() {

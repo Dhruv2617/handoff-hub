@@ -17,6 +17,9 @@ import { toJsonSchemaCompat } from '@modelcontextprotocol/sdk/server/zod-json-sc
 import { RelayClient } from './relay-client.js';
 import { acquireLock, defaultRelayUrl, fallbackSessionId, loadState, pruneSessions, saveState, writeSessionPointer, stateFile, type SessionState } from './state.js';
 import { buildTools, type Tool } from './tools.js';
+import { updateNotice } from './update-notice.js';
+
+let updateNoticeSent = false;
 import { startChannel } from './channel.js';
 import { launchedWithChannel } from './channel-flag.js';
 
@@ -248,7 +251,10 @@ export function createServer(opts: { cwd?: string } = {}): HandoffHubServer {
     }
     const parsed = tool.inputSchema.parse(request.params.arguments ?? {});
     const text = await tool.handler(parsed);
-    return { content: [{ type: 'text', text }] };
+    // A newer plugin exists: say so on the first tool result of this process.
+    const notice = updateNoticeSent ? null : updateNotice();
+    if (notice) updateNoticeSent = true;
+    return { content: [{ type: 'text', text: notice ? `${text}\n\n${notice}` : text }] };
   });
 
   // Capabilities are only known once the client's `initialize` request has
