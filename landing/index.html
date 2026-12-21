@@ -152,8 +152,10 @@
   if(!f)return;
   var bs=box.querySelectorAll('.vb');
   bs.forEach(function(b){b.addEventListener('click',function(){f.contentWindow.postMessage({hh:'cmd',id:b.dataset.id},'*')})});
+  var st=null;
   addEventListener('message',function(e){
     var d=e.data;if(e.source!==f.contentWindow||!d||d.hh!=='state')return;
+    st=d;
     bs.forEach(function(b){b.disabled=!d.started});
     box.classList.toggle('live',d.started);
     document.getElementById('lbPlay').textContent=d.paused?'Play':'Pause';
@@ -162,6 +164,10 @@
     document.getElementById('icSnd').classList.toggle('off',d.muted);
     if(d.noSound)bs[2].style.display='none';
   });
+  /* pause (and so silence) the video when it scrolls out of view or the tab is hidden */
+  function autoPause(){if(st&&st.started&&!st.paused)f.contentWindow.postMessage({hh:'cmd',id:'bPlay'},'*')}
+  new IntersectionObserver(function(es){if(!es[0].isIntersecting)autoPause()},{threshold:.25}).observe(document.getElementById('player'));
+  document.addEventListener('visibilitychange',function(){if(document.hidden)autoPause()});
 })();
 </script>
 </body>
