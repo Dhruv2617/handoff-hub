@@ -134,3 +134,33 @@ footer a{text-decoration:none;font-weight:600}
 .vctl:not(.live) .eq i,.eq.off i{animation:none;height:4px}
 .eq.off{background:#8d8aa6}
 @media (max-width:520px){.vctl{flex-wrap:wrap}.vb{padding:10px 16px 10px 12px;font-size:14px}}
+
+/* small screens */
+.step>div,.frow>*{min-width:0}
+pre,.code{max-width:100%}
+.step pre{white-space:pre-wrap;word-break:break-word}
+.fullbtn{display:none}
+@media (max-width:640px){
+  html{scroll-padding-top:90px}
+  .wrap{padding:0 18px}
+  .beta-bar{font-size:12px;padding:7px 12px}
+  nav .wrap{gap:12px;height:58px}
+  nav .links{gap:12px}
+  nav .links a:not(.btn){display:none}
+  .brand{font-size:21px}.brand svg{width:26px;height:26px}
+  .hero{padding:36px 0 20px}
+  .lead{font-size:17px}
+  .video{margin-top:34px}
+  .vctl{flex-wrap:wrap;gap:8px;margin-top:22px}
+  .vb{padding:9px 14px 9px 10px;font-size:13.5px}
+  .vb .ic{width:22px;height:22px}
+  .fullbtn{display:inline-flex}
+  h2{font-size:clamp(28px,8vw,38px)}
+  .sub{font-size:17px}
+  .step{padding:20px;gap:6px}
+  .num{font-size:40px}
+  .band{padding:26px;border-radius:22px;gap:26px}
+  .fvis{height:230px}
+  .frow{padding:38px 0;gap:22px}
+  .ftext p{font-size:16.5px}
+}

@@ -19,7 +19,7 @@
 .fx .ftext,.fx .fvis{opacity:0;transition:opacity .8s,transform .9s cubic-bezier(.16,1,.3,1)}
 .fx .ftext{transform:translateX(-34px)}.fx .fvis{transform:translateX(34px) scale(.94)}
 .frow:nth-child(even).fx .ftext{transform:translateX(34px)}.frow:nth-child(even).fx .fvis{transform:translateX(-34px) scale(.94)}
-.fx.in .ftext,.fx.in .fvis{opacity:1;transform:none}
+.fx.in .ftext,.fx.in .fvis,.frow:nth-child(even).fx.in .ftext,.frow:nth-child(even).fx.in .fvis{opacity:1;transform:none}
 .fx.in .fvis{transition-delay:.15s}
 /* paused until in view */
 .fx:not(.in) *{animation-play-state:paused!important}
@@ -85,7 +85,7 @@
 .live{position:absolute;top:16px;right:18px;font:700 11px var(--sans);letter-spacing:.08em;color:var(--ok);display:flex;gap:6px;align-items:center}
 .live::before{content:"";width:8px;height:8px;border-radius:50%;background:var(--ok);animation:pulse 1.4s infinite}
 @keyframes pulse{50%{opacity:.2}}
-@media (max-width:860px){.frow{grid-template-columns:1fr;gap:26px}.frow:nth-child(even) .ftext{order:0}.fvis{height:250px}}
+@media (max-width:860px){.fx .ftext,.fx .fvis,.frow:nth-child(even).fx .ftext,.frow:nth-child(even).fx .fvis{transform:translateY(24px)}.fvis{width:100%}.frow{grid-template-columns:1fr;gap:26px}.frow:nth-child(even) .ftext{order:0}.fvis{height:250px}}
 @media (prefers-reduced-motion:reduce){.fvis *{animation:none!important;opacity:1!important}}
 </style>
 </head>

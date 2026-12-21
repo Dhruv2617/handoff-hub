@@ -178,6 +178,7 @@ html,body{height:100%;background:#cbc8dd;color:var(--ink);font-family:var(--sans
 #gateov h2{font:500 52px var(--serif);margin-bottom:22px}#gateov p{color:#55536e;margin-bottom:26px;font-size:18px}
 #gateov button{margin:0 6px;background:#111;color:#fff;border:0;border-radius:99px;padding:14px 28px;font:600 16px var(--sans);cursor:pointer}
 #gateov #goSound{width:92px;height:92px;padding:0;margin:0;border-radius:50%;font-size:34px;padding-left:6px;box-shadow:0 20px 40px -10px rgb(0 0 0/.55),0 0 0 10px rgb(255 255 255/.28);transition:transform .25s cubic-bezier(.34,1.56,.64,1);animation:gpulse 2s ease-in-out infinite}#gateov #goSound:hover{transform:scale(1.12)}@keyframes gpulse{50%{box-shadow:0 20px 40px -10px rgb(0 0 0/.55),0 0 0 22px rgb(255 255 255/.08)}}
+#rotate{display:none;position:fixed;left:0;right:0;bottom:14px;font:600 13px var(--sans);color:#fff;text-shadow:0 1px 6px rgb(0 0 0/.6)}@media (max-width:700px) and (orientation:portrait){#rotate{display:block}}
 #gateov button.alt{background:transparent;border:1px solid #111;color:#111}
 #ctl{position:fixed;left:50%;bottom:12px;transform:translateX(-50%);display:flex;gap:8px;z-index:20;opacity:.5;transition:opacity .2s}#ctl:hover{opacity:1}
 #ctl button{background:#111;color:#fff;border:0;border-radius:99px;padding:7px 14px;font:600 13px var(--sans);cursor:pointer}
@@ -265,7 +266,7 @@ html,body{height:100%;background:#cbc8dd;color:var(--ink);font-family:var(--sans
     <div id="pktLayer"></div>
 </div></div>
 
-<div id="gateov"><div><button id="goSound" aria-label="Play the video">▶</button></div></div>
+<div id="gateov"><div><button id="goSound" aria-label="Play the video">▶</button><p id="rotate">Turn your phone sideways for a bigger picture</p></div></div>
 <div id="ctl"><button id="bPlay">Pause</button><button id="bRe">Replay</button><button id="bMute">Sound: on</button></div>
 <div id="prog"></div>
 
