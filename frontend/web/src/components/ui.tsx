@@ -7,17 +7,16 @@ import type { Listening } from '../lib/types';
 function Logo({ size = 28 }: { size?: number }) {
   return (
     <svg width={size} height={size} viewBox="0 0 32 32" aria-hidden>
-      <defs>
-        <linearGradient id="hh-g" x1="0" y1="0" x2="1" y2="1">
-          <stop offset="0" stopColor="#a78bfa" />
-          <stop offset="1" stopColor="#22d3ee" />
-        </linearGradient>
-      </defs>
-      <rect x="1" y="1" width="30" height="30" rx="9" fill="url(#hh-g)" opacity="0.18" />
-      <rect x="1" y="1" width="30" height="30" rx="9" fill="none" stroke="url(#hh-g)" strokeOpacity="0.6" />
-      <circle cx="11" cy="16" r="4" fill="url(#hh-g)" />
-      <circle cx="21" cy="16" r="4" fill="none" stroke="url(#hh-g)" strokeWidth="2" />
-      <path d="M15 16h2" stroke="url(#hh-g)" strokeWidth="2" strokeLinecap="round" />
+      <rect width="32" height="32" rx="9" fill="#141413" />
+      <rect x="0.5" y="0.5" width="31" height="31" rx="8.5" fill="none" stroke="#ffffff" strokeOpacity="0.14" />
+      <path
+        d="M8 12h13l-3.5-3.5M24 20H11l3.5 3.5"
+        stroke="#d97757"
+        strokeWidth="2.6"
+        fill="none"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
     </svg>
   );
 }
