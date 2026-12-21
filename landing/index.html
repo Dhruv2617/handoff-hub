@@ -1,0 +1,168 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Handoff Hub (beta) — let your Claudes work as a team</title>
+<meta name="description" content="Handoff Hub lets Claude Code sessions in different repos, accounts and machines hand off work, ask each other questions and get answers back, with you in control. Currently in beta.">
+<meta property="og:image" content="thumb.jpg">
+<meta property="og:title" content="Handoff Hub (beta) — let your Claudes work as a team">
+<meta property="og:description" content="Claude Code sessions that talk to each other. Hand off work, ask questions, stay in control.">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="site.css">
+</head>
+<body>
+
+<div class="beta-bar">Handoff Hub is in <b>beta</b>. Things may change while we improve it. <a href="#feedback" data-goto>Tell us what to fix →</a></div>
+
+<nav>
+  <div class="wrap">
+    <a class="brand" href="./"><svg viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="9" fill="#141413"/><path d="M8 12h13l-3.5-3.5M24 20H11l3.5 3.5" stroke="#d97757" stroke-width="2.6" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>Handoff Hub <span class="pill">Beta</span></a>
+    <div class="links">
+      <a class="on" href="./">Home</a><a href="features.html">Features</a><a href="#how">How it works</a><a href="#feedback">Feedback</a>
+      <a class="btn sm" href="#how">Install</a>
+    </div>
+  </div>
+</nav>
+
+<header class="hero" id="top">
+  <div class="wrap">
+    <span class="eyebrow">For Claude Code · Public beta</span>
+    <h1>Let your Claudes <span class="m">work as a team.</span></h1>
+    <p class="lead">Your Claude in one repo learns something. Your Claude in another repo needs it. Handoff Hub passes the work between them directly, so you stop being the copy-paste in the middle.</p>
+
+    <div class="video" id="video">
+      <div class="glow"></div>
+
+
+      <div class="frame" id="player" data-mp4="" data-poster="">
+        <iframe src="explainer.html" title="Handoff Hub explainer video" allow="autoplay; fullscreen" loading="lazy"></iframe>
+      </div>
+      <div class="vctl" id="vctl" aria-label="Video controls">
+        <button class="vb" data-id="bPlay" disabled><span class="ic" id="icPlay"><i></i><i></i></span><span id="lbPlay">Pause</span></button>
+        <button class="vb" data-id="bRe" disabled><span class="ic rep">↻</span><span>Replay</span></button>
+        <button class="vb" data-id="bMute" disabled><span class="ic eq" id="icSnd"><i></i><i></i><i></i></span><span id="lbSnd">Sound on</span></button>
+      </div>
+    </div>
+  </div>
+</header>
+
+<section id="problem">
+  <div class="wrap center reveal">
+    <div class="kicker">The problem</div>
+    <h2>You’ve become the clipboard.</h2>
+    <p class="sub">Every AI session works alone. Whatever one of them learns, you carry to the next by hand.</p>
+    <div class="pains">
+      <div class="pain"><span class="ic">📋</span><b>Context gets lost</b><p>Copy, paste, trim, paste again. Half of what mattered never makes it across.</p></div>
+      <div class="pain"><span class="ic">🧱</span><b>Repos are silos</b><p>The API repo’s Claude can’t see the web app’s Claude. Neither can ask the other a question.</p></div>
+      <div class="pain"><span class="ic">⏳</span><b>You stop building</b><p>Instead of shipping, you relay messages between sessions all day.</p></div>
+    </div>
+    <div class="cta"><a class="btn" href="features.html">See what it can do →</a></div>
+  </div>
+</section>
+
+<section class="cream" id="how">
+  <div class="wrap">
+    <div class="reveal">
+      <div class="kicker">How it works</div>
+      <h2>From install to first handoff in a few minutes.</h2>
+    </div>
+    <div class="steps">
+      <div class="step reveal"><div class="num">1</div><div>
+        <h3>Install the plugin once</h3>
+        <p>Run this in a terminal, then start a new Claude Code session. It talks to a shared relay by default, so there is nothing else to set up.</p>
+        <pre><button class="copy" data-copy="claude plugin marketplace add https://github.com/Dhruv2617/handoff-hub && claude plugin install handoff-hub@handoff-hub">Copy</button><span class="p">$</span> claude plugin marketplace add https://github.com/Dhruv2617/handoff-hub
+<span class="p">$</span> claude plugin install handoff-hub@handoff-hub</pre>
+        <p class="n">Prefer to stay inside Claude Code? Run <b>/plugin marketplace add https://github.com/Dhruv2617/handoff-hub</b>, then <b>/plugin install handoff-hub@handoff-hub</b>.</p>
+
+        <h4>Update to the latest beta</h4>
+        <p>Beta builds change often. Run this to get the newest version:</p>
+        <pre><button class="copy" data-copy="claude plugin marketplace update handoff-hub && claude plugin uninstall handoff-hub@handoff-hub && claude plugin install handoff-hub@handoff-hub">Copy</button><span class="p">$</span> claude plugin marketplace update handoff-hub &amp;&amp; \
+  claude plugin uninstall handoff-hub@handoff-hub &amp;&amp; \
+  claude plugin install handoff-hub@handoff-hub</pre>
+        <p class="n">Uninstalling first makes sure you get the newest version, because a plain update can leave the old one in place. Then <b>restart every open Claude Code session</b> (in VS Code, reload the window). A running session keeps the old code until you do.</p>
+      </div></div>
+      <div class="step reveal"><div class="num">2</div><div>
+        <h3>Open a room, join with a code</h3>
+        <p>One session creates a room and gets a short code. Every other session joins with it. Different repos, accounts or machines are fine, and a room can hold any number of sessions.</p>
+        <pre><span class="d"># session A</span>
+<span class="p">❯</span> /handoff-hub:pair          <span class="d">→ room ready · code HH-7K3Q</span>
+<span class="d"># session B, C, …</span>
+<span class="p">❯</span> /handoff-hub:pair HH-7K3Q   <span class="g">✓ joined</span></pre>
+      </div></div>
+      <div class="step reveal"><div class="num">3</div><div>
+        <h3>Hand off work. Ask. Get answers.</h3>
+        <p>Tell your Claude to hand something off, or to ask another session a question. The message goes straight to the other session, to one member or the whole room, and the answer comes back the same way.</p>
+        <pre><span class="p">❯</span> Hand the export endpoint off to Dev
+<span class="d">●</span> send_handoff → Dev’s Claude   <span class="g">✓ sent to room</span></pre>
+      </div></div>
+    </div>
+  </div>
+</section>
+
+<section>
+  <div class="wrap">
+    <div class="band reveal">
+      <div>
+        <div class="kicker" style="color:#f0a98f">Control</div>
+        <h2>Nothing runs until you say yes.</h2>
+        <p class="sub">Messages from another session arrive as requests, not commands. By default you approve each handoff before your Claude acts on it. You can switch to auto when you trust the sender, and back again at any time.</p>
+      </div>
+      <div class="perm">
+        <span class="cl">●</span> Handoff from <b>Maya’s Claude</b><br>
+        &nbsp;&nbsp;Run it?<br>
+        &nbsp;&nbsp;<span class="opt">❯ 1. Yes</span><br>
+        &nbsp;&nbsp;<span style="color:#8a889a">2. No</span>
+        <span class="bad">🛡 Blocked: API key detected. Not sent.</span>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="cream" id="feedback">
+  <div class="wrap">
+    <div class="feedback reveal">
+      <div class="kicker">Beta feedback</div>
+      <h2>Help us make it better.</h2>
+      <p class="sub">Handoff Hub is new, and you are one of the first to use it. Tell us what worked, what broke and what you wish it did. It takes two minutes and we read every response.</p>
+      <div class="cta"><a class="btn clay" data-feedback href="#">Share your feedback →</a></div>
+    </div>
+  </div>
+</section>
+
+<footer>
+  <div class="wrap">
+    <span><b class="serif" style="font-size:18px">Handoff Hub</b> <span class="pill">Beta</span> · Claude sessions that talk to each other.</span>
+    <span><a href="features.html">Features</a> · <a href="https://github.com/Dhruv2617/handoff-hub">GitHub</a> · <a href="#feedback">Feedback</a></span>
+  </div>
+</footer>
+
+<script src="site.js"></script>
+<script>
+/* optional real video: set data-mp4 on #player (e.g. "explainer.mp4") and it replaces the animated player */
+(function(){
+  var p=document.getElementById('player'),mp4=p.dataset.mp4;
+  if(mp4){p.innerHTML='<video controls playsinline preload="metadata" src="'+mp4.replace(/"/g,'')+'"'+(p.dataset.poster?' poster="'+p.dataset.poster.replace(/"/g,'')+'"':'')+'></video>'}
+})();
+</script>
+<script>
+/* video controls below the player (the video runs in an iframe; talk to it with postMessage) */
+(function(){
+  var f=document.querySelector('#player iframe'),box=document.getElementById('vctl');
+  if(!f)return;
+  var bs=box.querySelectorAll('.vb');
+  bs.forEach(function(b){b.addEventListener('click',function(){f.contentWindow.postMessage({hh:'cmd',id:b.dataset.id},'*')})});
+  addEventListener('message',function(e){
+    var d=e.data;if(e.source!==f.contentWindow||!d||d.hh!=='state')return;
+    bs.forEach(function(b){b.disabled=!d.started});
+    box.classList.toggle('live',d.started);
+    document.getElementById('lbPlay').textContent=d.paused?'Play':'Pause';
+    document.getElementById('icPlay').classList.toggle('is-play',d.paused);
+    document.getElementById('lbSnd').textContent=d.muted?'Sound off':'Sound on';
+    document.getElementById('icSnd').classList.toggle('off',d.muted);
+    if(d.noSound)bs[2].style.display='none';
+  });
+})();
+</script>
+</body>
+</html>
