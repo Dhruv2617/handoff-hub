@@ -55,7 +55,7 @@
             "type": "command",
             "command": "node \"${CLAUDE_PLUGIN_ROOT}/dist/hooks/poll-wake.js\"",
             "asyncRewake": true,
-            "timeout": 3630
+            "timeout": 3700
           }
         ]
       }

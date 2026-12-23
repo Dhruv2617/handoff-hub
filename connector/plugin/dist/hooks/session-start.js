@@ -200,7 +200,7 @@ function sanitizeName(name) {
 // src/update-notice.ts
 var import_node_fs2 = require("node:fs");
 var import_node_path2 = __toESM(require("node:path"), 1);
-var PLUGIN_VERSION = true ? "0.3.18" : "dev";
+var PLUGIN_VERSION = true ? "0.3.20" : "dev";
 var UPDATE_COMMAND = "claude plugin marketplace update handoff-hub && claude plugin uninstall handoff-hub@handoff-hub && claude plugin install handoff-hub@handoff-hub";
 var parse = (v) => {
   const m = typeof v === "string" ? /^(\d{1,6})\.(\d{1,6})\.(\d{1,6})/.exec(v.trim()) : null;

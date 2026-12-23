@@ -11,6 +11,7 @@
 // session immediately with that content as a system reminder. On timeout
 // (nothing to report) it exits 0. Any error must fail safe: exit 0, never
 // crash or hang the hook process.
+import { IDLE_NOTICE_MARKER } from '../../src/idle.js';
 import { appendFileSync, mkdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { loadState, saveState, acquireLock, homeDir, stateFile, resolveHookSessionId, hostWatcher } from '../../src/state.js';
@@ -43,16 +44,16 @@ function log(sessionId: string | undefined, event: string): void {
   }
 }
 
-// Listening window and hard stop, both under the 3630 s hook timeout: the last
+// Listening window and hard stop, both under the 3700 s hook timeout: the last
 // wait chunk can overrun the window by its HTTP margin, delivery must end by
 // the hard stop.
-const MAX_WINDOW_SECONDS = 3480;
-const HARD_LIMIT_SECONDS = 3600;
+const MAX_WINDOW_SECONDS = 3600;
+const HARD_LIMIT_SECONDS = 3660;
 // How long a session keeps listening after its last turn. An open long-poll
 // keeps the relay's room active (billed time on the free plan), so an idle
 // session stops listening after this and tells the user; the next prompt
 // starts it again.
-const IDLE_MINUTES = 20;
+const IDLE_MINUTES = 60;
 
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -297,7 +298,7 @@ async function main(): Promise<void> {
         saveState(cwd, { ...last, listenPausedAt: Date.now() }, sessionId);
         await writeAll(
           process.stderr,
-          `Handoff Hub: this session has been idle for about ${IDLE_MINUTES} minutes, so it has stopped listening for room messages. ` +
+          `${IDLE_NOTICE_MARKER} Handoff Hub: this session has been idle for about ${IDLE_MINUTES} minutes, so it has stopped listening for room messages. ` +
             'It is still in the room, and anything sent meanwhile waits and is delivered when the user next types. ' +
             `Tell the user in one short line, in these words: "Handoff Hub: I stopped listening after ${IDLE_MINUTES} minutes idle. ` +
             'Say hi (or anything) to start listening again." Do nothing else.\n'

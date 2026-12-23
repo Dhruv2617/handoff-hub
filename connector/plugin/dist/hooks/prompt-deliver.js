@@ -23,6 +23,14 @@ var __toESM = (mod, isNodeMode, target) => (target = mod != null ? __create(__ge
   mod
 ));
 
+// src/idle.ts
+var IDLE_NOTICE_MARKER = "[handoff-hub idle notice]";
+var IDLE_FEEDBACK_GRACE_MS = 15e3;
+function isIdleFeedback(prompt, pausedAt, now = Date.now()) {
+  if (typeof prompt === "string" && prompt.includes(IDLE_NOTICE_MARKER)) return true;
+  return now - pausedAt < IDLE_FEEDBACK_GRACE_MS;
+}
+
 // plugin/hooks/prompt-deliver.ts
 var import_node_fs4 = require("node:fs");
 var import_node_path4 = __toESM(require("node:path"));
@@ -277,7 +285,7 @@ var DAY_MS = 24 * HOUR_MS;
 // src/update-notice.ts
 var import_node_fs2 = require("node:fs");
 var import_node_path2 = __toESM(require("node:path"), 1);
-var PLUGIN_VERSION = true ? "0.3.18" : "dev";
+var PLUGIN_VERSION = true ? "0.3.20" : "dev";
 var VERSION_HEADER = "x-hh-plugin-version";
 var UPDATE_HEADER = "x-hh-update-available";
 var parse = (v) => {
@@ -1139,9 +1147,13 @@ async function main() {
     return;
   }
   if (state.listenPausedAt) {
-    const { listenPausedAt: _paused, ...rest } = state;
-    saveState(cwd, rest, sessionId);
-    log(sessionId, "listening resumed by the user");
+    if (isIdleFeedback(input.prompt, state.listenPausedAt)) {
+      log(sessionId, "idle notice turn; listening stays paused");
+    } else {
+      const { listenPausedAt: _paused, ...rest } = state;
+      saveState(cwd, rest, sessionId);
+      log(sessionId, "listening resumed by the user");
+    }
   }
   if (process.env.HANDOFF_HUB_NO_CHANNEL !== "1" && state.channelSupported !== false) {
     return;

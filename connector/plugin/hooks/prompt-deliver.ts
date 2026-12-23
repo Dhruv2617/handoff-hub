@@ -9,6 +9,7 @@
 // closes that gap: the next prompt the user types brings it in.
 //
 // Fail safe: any error exits 0 with no output, so the prompt always goes on.
+import { isIdleFeedback } from '../../src/idle.js';
 import { appendFileSync, mkdirSync } from 'node:fs';
 import path from 'node:path';
 import { loadState, saveState, homeDir, resolveHookSessionId } from '../../src/state.js';
@@ -43,7 +44,7 @@ const DELIVER_BUDGET_MS = 12000;
 
 async function main(): Promise<void> {
   const started = Date.now();
-  const input = JSON.parse(await readStdin()) as { cwd?: string; session_id?: string };
+  const input = JSON.parse(await readStdin()) as { cwd?: string; session_id?: string; prompt?: string };
   const cwd = input.cwd;
   if (!cwd) {
     return;
@@ -56,9 +57,14 @@ async function main(): Promise<void> {
   // The user is back: listening (paused after the idle period) starts again with
   // the Stop hook that follows this turn.
   if (state.listenPausedAt) {
-    const { listenPausedAt: _paused, ...rest } = state;
-    saveState(cwd, rest, sessionId);
-    log(sessionId, 'listening resumed by the user');
+    if (isIdleFeedback(input.prompt, state.listenPausedAt)) {
+      // The idle notice's own turn, not the user: stay paused.
+      log(sessionId, 'idle notice turn; listening stays paused');
+    } else {
+      const { listenPausedAt: _paused, ...rest } = state;
+      saveState(cwd, rest, sessionId);
+      log(sessionId, 'listening resumed by the user');
+    }
   }
   // With a working channel the MCP server delivers live; adding a second
   // path there would only race it.

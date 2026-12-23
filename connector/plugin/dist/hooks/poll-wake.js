@@ -23,6 +23,9 @@ var __toESM = (mod, isNodeMode, target) => (target = mod != null ? __create(__ge
   mod
 ));
 
+// src/idle.ts
+var IDLE_NOTICE_MARKER = "[handoff-hub idle notice]";
+
 // plugin/hooks/poll-wake.ts
 var import_node_fs4 = require("node:fs");
 var import_node_path4 = __toESM(require("node:path"));
@@ -294,7 +297,7 @@ var DAY_MS = 24 * HOUR_MS;
 // src/update-notice.ts
 var import_node_fs2 = require("node:fs");
 var import_node_path2 = __toESM(require("node:path"), 1);
-var PLUGIN_VERSION = true ? "0.3.18" : "dev";
+var PLUGIN_VERSION = true ? "0.3.20" : "dev";
 var VERSION_HEADER = "x-hh-plugin-version";
 var UPDATE_HEADER = "x-hh-update-available";
 var parse = (v) => {
@@ -1186,9 +1189,9 @@ function log(sessionId, event) {
   } catch {
   }
 }
-var MAX_WINDOW_SECONDS = 3480;
-var HARD_LIMIT_SECONDS = 3600;
-var IDLE_MINUTES = 20;
+var MAX_WINDOW_SECONDS = 3600;
+var HARD_LIMIT_SECONDS = 3660;
+var IDLE_MINUTES = 60;
 var sleep2 = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 function writeAll(stream, text) {
   return new Promise((resolve) => stream.write(text, () => resolve()));
@@ -1369,7 +1372,7 @@ This room is closed (the other member unpaired, or the room was deleted), so no 
         saveState(cwd, { ...last, listenPausedAt: Date.now() }, sessionId);
         await writeAll(
           process.stderr,
-          `Handoff Hub: this session has been idle for about ${IDLE_MINUTES} minutes, so it has stopped listening for room messages. It is still in the room, and anything sent meanwhile waits and is delivered when the user next types. Tell the user in one short line, in these words: "Handoff Hub: I stopped listening after ${IDLE_MINUTES} minutes idle. Say hi (or anything) to start listening again." Do nothing else.
+          `${IDLE_NOTICE_MARKER} Handoff Hub: this session has been idle for about ${IDLE_MINUTES} minutes, so it has stopped listening for room messages. It is still in the room, and anything sent meanwhile waits and is delivered when the user next types. Tell the user in one short line, in these words: "Handoff Hub: I stopped listening after ${IDLE_MINUTES} minutes idle. Say hi (or anything) to start listening again." Do nothing else.
 `
         );
         process.exitCode = 2;

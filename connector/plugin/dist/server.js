@@ -20925,7 +20925,7 @@ function isLockLive(lockFile) {
 }
 
 // src/update-notice.ts
-var PLUGIN_VERSION = true ? "0.3.18" : "dev";
+var PLUGIN_VERSION = true ? "0.3.20" : "dev";
 var UPDATE_COMMAND = "claude plugin marketplace update handoff-hub && claude plugin uninstall handoff-hub@handoff-hub && claude plugin install handoff-hub@handoff-hub";
 var VERSION_HEADER = "x-hh-plugin-version";
 var UPDATE_HEADER = "x-hh-update-available";

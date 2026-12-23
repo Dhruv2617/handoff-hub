@@ -405,7 +405,7 @@ describe('poll-wake.ts', () => {
         { HANDOFF_HUB_NO_CHANNEL: '1', HANDOFF_HUB_POLL_TIMEOUT_SECONDS: '1' }
       );
       expect(result.status).toBe(2);
-      expect(result.stderr).toContain('stopped listening after 20 minutes idle');
+      expect(result.stderr).toContain('stopped listening after 60 minutes idle');
       expect(result.stderr).toContain('Say hi');
       expect(loadState(cwd)!.listenPausedAt).toBeGreaterThan(0);
       // The Stop hook that follows the notice turn must not start another window.
@@ -551,10 +551,33 @@ describe('prompt-deliver.ts', () => {
     const relay = await startFakeRelay(() => []);
     try {
       const cwd = newCwd();
-      saveState(cwd, baseState({ relayUrl: relay.url, lastSeenSeq: 0, channelSupported: false, listenPausedAt: Date.now() }));
+      saveState(cwd, baseState({ relayUrl: relay.url, lastSeenSeq: 0, channelSupported: false, listenPausedAt: Date.now() - 60_000 }));
       const result = await runHookExpectCode('prompt-deliver.ts', { cwd, prompt: 'hi' }, { HANDOFF_HUB_NO_CHANNEL: undefined });
       expect(result.status).toBe(0);
       expect(loadState(cwd)!.listenPausedAt).toBeUndefined();
+    } finally {
+      relay.close();
+    }
+  });
+
+  test('the idle notice\'s own turn does not resume listening (no restart loop)', async () => {
+    const relay = await startFakeRelay(() => []);
+    try {
+      const cwd = newCwd();
+      const paused = Date.now() - 60_000;
+      saveState(cwd, baseState({ relayUrl: relay.url, lastSeenSeq: 0, channelSupported: false, listenPausedAt: paused }));
+      // carries the notice marker, even long after the pause
+      await runHookExpectCode(
+        'prompt-deliver.ts',
+        { cwd, prompt: 'Stop hook blocking error: [handoff-hub idle notice] Handoff Hub: this session has been idle' },
+        { HANDOFF_HUB_NO_CHANNEL: undefined }
+      );
+      expect(loadState(cwd)!.listenPausedAt).toBe(paused);
+      // no marker, but within seconds of the pause: still that turn
+      const fresh = Date.now();
+      saveState(cwd, baseState({ relayUrl: relay.url, lastSeenSeq: 0, channelSupported: false, listenPausedAt: fresh }));
+      await runHookExpectCode('prompt-deliver.ts', { cwd, prompt: 'x' }, { HANDOFF_HUB_NO_CHANNEL: undefined });
+      expect(loadState(cwd)!.listenPausedAt).toBe(fresh);
     } finally {
       relay.close();
     }
